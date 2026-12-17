@@ -605,7 +605,14 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         ui.add_space(8.0);
         let logo = app.look().app.top_bar.clone();
         let text_r = if logo.logo_text.is_empty() {
-            ui.label(egui::RichText::new("Reiner's Music").font(theme::bold(19.0)).color(theme::text())).rect
+            // As big as fits beside the icon: the sidebar may be narrower than the name.
+            const NAME: &str = "Reiner's Music";
+            let room = ui.clip_rect().right().min(ui.max_rect().right()) - ui.cursor().left() - 10.0;
+            let mut size = 19.0;
+            while size > 12.0 && ui.painter().layout_no_wrap(NAME.to_owned(), theme::bold(size), theme::text()).size().x > room {
+                size -= 0.5;
+            }
+            ui.label(egui::RichText::new(NAME).font(theme::bold(size)).color(theme::text())).rect
         } else {
             logo_name(ui, &logo, app.accent_color())
         };
