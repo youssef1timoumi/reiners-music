@@ -30,7 +30,7 @@ struct SongRow: View {
     let play: () -> Void
 
     /// Offline, a song that isn't on the phone can't play: it's dimmed.
-    private var playable: Bool { model.connected || store.isHere(song) }
+    private var playable: Bool { model.online || store.isHere(song) }
 
     var body: some View {
         Button(action: play) {
@@ -98,13 +98,20 @@ struct OfflineBanner: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
-        if model.link != nil, !model.connected {
+        if model.linked, !model.online {
             Label("Offline: your downloads still play", systemImage: "wifi.slash")
                 .font(.footnote.weight(.semibold))
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
                 .background(Color.orange.opacity(0.2))
                 .foregroundStyle(.orange)
+        } else if model.link != nil, !model.connected, model.serverUp {
+            Label("Computer off: using your server", systemImage: "server.rack")
+                .font(.footnote.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(Color.blue.opacity(0.18))
+                .foregroundStyle(.blue)
         }
     }
 }
@@ -114,7 +121,7 @@ struct LinkFirst: View {
         ContentUnavailableView {
             Label("Link your computer", systemImage: "qrcode.viewfinder")
         } description: {
-            Text("In Reiner's Music on your computer, open Settings › Connections, turn on iPhone link, and scan the code with the Camera app.")
+            Text("In Reiner's Music on your computer, open Settings › Connections, turn on iPhone link, and scan the code with the Camera app. Or scan a server code someone gave you.")
         }
     }
 }
@@ -177,7 +184,7 @@ struct LibraryView: View {
 
     var body: some View {
         Group {
-            if model.link == nil {
+            if !model.linked {
                 LinkFirst()
             } else {
                 ScrollView {
@@ -438,7 +445,7 @@ struct FetchedSongs: View {
     }
 
     private func load() async {
-        guard let computer = model.computer else { return }
+        guard let computer = model.source else { return }
         do {
             let new = try await fetch(computer)
             songs = new
@@ -472,10 +479,10 @@ struct SearchView: View {
 
     var body: some View {
         Group {
-            if model.link == nil {
+            if !model.linked {
                 LinkFirst()
-            } else if !model.connected {
-                ContentUnavailableView("Search needs your computer", systemImage: "wifi.slash",
+            } else if !model.online {
+                ContentUnavailableView("Search needs your computer or server", systemImage: "wifi.slash",
                                        description: Text("Your downloads still play from the Library tab."))
             } else {
                 List {
@@ -505,7 +512,7 @@ struct SearchView: View {
 
     private func search() {
         let query = text.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty, let computer = model.computer else { return }
+        guard !query.isEmpty, let computer = model.source else { return }
         recentText = ([query] + recent.filter { $0 != query }).prefix(8).joined(separator: "\n")
         searching = true
         Task {
@@ -677,13 +684,57 @@ struct DownloadsView: View {
 struct ComputerView: View {
     @EnvironmentObject var model: AppModel
     @State private var unlinking = false
+    @State private var unlinkingServer = false
 
     var body: some View {
         Group {
-            if model.link == nil {
+            if !model.linked {
                 LinkFirst()
             } else {
                 List {
+                    if model.link != nil { computerSections }
+                    if let server = model.serverLink { serverSection(server) }
+                }
+                .confirmationDialog("Unlink \(model.computerName)?", isPresented: $unlinking, titleVisibility: .visible) {
+                    Button("Unlink", role: .destructive) { model.unlink() }
+                } message: {
+                    Text("Your downloads stay. To link again, scan the code in Reiner's Music.")
+                }
+                .confirmationDialog("Unlink the server?", isPresented: $unlinkingServer, titleVisibility: .visible) {
+                    Button("Unlink", role: .destructive) { model.unlinkServer() }
+                } message: {
+                    Text("Your downloads stay. To link again, you need a new server code.")
+                }
+            }
+        }
+        .navigationTitle(model.link == nil ? "Server" : "Computer")
+    }
+
+    private func serverSection(_ link: PairLink) -> some View {
+        Section {
+            HStack(spacing: 14) {
+                Image(systemName: "server.rack")
+                    .font(.title2)
+                    .frame(width: 56, height: 56)
+                    .background(Circle().fill(Color.white.opacity(0.08)))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Your server").font(.headline)
+                    Label(model.serverUp ? "Reachable" : "Not reachable", systemImage: model.serverUp ? "checkmark.circle.fill" : "wifi.slash")
+                        .font(.caption)
+                        .foregroundStyle(model.serverUp ? .green : .orange)
+                    Text(link.hosts.first ?? "").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.vertical, 4)
+            Button("Unlink the server", role: .destructive) { unlinkingServer = true }
+        } header: {
+            Text("Server")
+        } footer: {
+            Text("When your computer is off, search, playlists, downloads and lyrics come from here. It plays nothing itself: music plays on this iPhone.")
+        }
+    }
+
+    @ViewBuilder private var computerSections: some View {
                     Section {
                         HStack(spacing: 14) {
                             Image(systemName: "desktopcomputer")
@@ -721,14 +772,5 @@ struct ComputerView: View {
                     Section {
                         Button("Unlink this computer", role: .destructive) { unlinking = true }
                     }
-                }
-                .confirmationDialog("Unlink \(model.computerName)?", isPresented: $unlinking, titleVisibility: .visible) {
-                    Button("Unlink", role: .destructive) { model.unlink() }
-                } message: {
-                    Text("Your downloads stay. To link again, scan the code in Reiner's Music.")
-                }
-            }
-        }
-        .navigationTitle("Computer")
     }
 }

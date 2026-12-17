@@ -16,3 +16,25 @@ final class LyricsTests: XCTestCase {
         XCTAssertNil(lyrics.line(at: 10))
     }
 }
+
+final class ServerLinkTests: XCTestCase {
+    private let token = String(repeating: "ab", count: 32)
+
+    func testAServerCodeSaysSo() throws {
+        let link = try XCTUnwrap(PairLink("reinersmusic://pair?host=100.70.1.2&port=26541&token=\(token)&server=1"))
+        XCTAssertTrue(link.isServer)
+        XCTAssertEqual(link.hosts, ["100.70.1.2"])
+        let computer = try XCTUnwrap(PairLink("reinersmusic://pair?host=192.168.1.2&port=26541&token=\(token)"))
+        XCTAssertFalse(computer.isServer)
+    }
+
+    func testALinkKeptBeforeServersStillLoads() throws {
+        let old = #"{"hosts":["192.168.1.2"],"port":26541,"token":"\#(token)"}"#
+        let link = try JSONDecoder().decode(PairLink.self, from: Data(old.utf8))
+        XCTAssertFalse(link.isServer)
+    }
+
+    func testAServerOutsideThePrivateNetworkIsRefused() {
+        XCTAssertNil(PairLink("reinersmusic://pair?host=8.8.8.8&port=26541&token=\(token)&server=1"))
+    }
+}

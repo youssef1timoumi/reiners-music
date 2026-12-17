@@ -26,6 +26,12 @@ final class AppModel: ObservableObject {
     let store = SongStore()
 
     private(set) var computer: PCClient?
+    /// A server of the owner's (`reiners-music --serve`): with the computer out of reach,
+    /// search, lists, downloads and lyrics come from it.
+    @Published private(set) var serverLink: PairLink?
+    private(set) var server: PCClient?
+    /// Whether the server answered last time it was asked.
+    @Published private(set) var serverUp = false
     /// When `pc` came, to move its position along between answers.
     private var heardAt = Date()
     /// Which song was asked for last: an earlier one that comes late isn't played.
@@ -44,6 +50,8 @@ final class AppModel: ObservableObject {
     init() {
         link = Keychain.load()
         computer = link.map { PCClient(link: $0, name: name) }
+        serverLink = Keychain.load(.server)
+        server = serverLink.map { PCClient(link: $0, name: name) }
         player.onFinished = { [weak self] in self?.finished() }
         player.onChange = { [weak self] in self?.showOnLockScreen() }
         takeCommands()
@@ -59,7 +67,21 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Linked to a computer or a server: there's somewhere to get songs from.
+    var linked: Bool { link != nil || serverLink != nil }
+    /// Songs can be had now: from the computer, or else the server.
+    var online: Bool { connected || serverUp }
+    /// Where songs, lists and lyrics come from: the computer when it's there, else the server.
+    var source: PCClient? { connected ? computer : (serverUp ? server : nil) ?? computer ?? server }
+
     func accept(_ new: PairLink) {
+        if new.isServer {
+            serverLink = new
+            Keychain.save(new, as: .server)
+            server = PCClient(link: new, name: name)
+            Task { await checkServer() }
+            return
+        }
         link = new
         Keychain.save(new)
         computer = PCClient(link: new, name: name)
@@ -78,6 +100,26 @@ final class AppModel: ObservableObject {
         Keychain.save(nil)
     }
 
+    func unlinkServer() {
+        serverLink = nil
+        server = nil
+        serverUp = false
+        Keychain.save(nil, as: .server)
+    }
+
+    /// Asked while the computer is out of reach: a server that answers stands in for it.
+    private func checkServer() async {
+        guard let server else { return }
+        do {
+            _ = try await server.state()
+            serverUp = true
+            if !connected, store.hasLeft { resumeDownloads() }
+        } catch is CancellationError {
+        } catch {
+            serverUp = false
+        }
+    }
+
     /// Runs while the app is on screen.
     func follow() async {
         while !Task.isCancelled {
@@ -88,7 +130,10 @@ final class AppModel: ObservableObject {
     }
 
     private func refresh() async {
-        guard let computer else { return }
+        guard let computer else {
+            await checkServer()
+            return
+        }
         // Here only once there's music here, or on its way: else the computer plays as usual.
         let here = moving == .phone || (moving == nil && output == .phone && player.isLoaded)
         await computer.report(here: here, id: here ? current?.id : nil, seconds: player.position, playing: player.playing)
@@ -125,6 +170,7 @@ final class AppModel: ObservableObject {
             misses += 1
             if output == .computer, misses >= 3 { output = .phone }
             if was, problem as? LinkError == .unlinked { error = problem.localizedDescription }
+            await checkServer()
         }
     }
 
@@ -172,8 +218,8 @@ final class AppModel: ObservableObject {
             tell { try await $0.play(some, index: i - first, at: 0) }
             return
         }
-        // Without the computer, only what's on the phone can play.
-        if !connected {
+        // Without the computer or the server, only what's on the phone can play.
+        if !online {
             let here = songs.enumerated().filter { store.isHere($0.element) }
             guard let at = here.firstIndex(where: { $0.offset >= i }) ?? here.indices.last else {
                 error = "This song isn't downloaded. Connect to your computer to play it, or download it first."
@@ -256,7 +302,7 @@ final class AppModel: ObservableObject {
         showOnLockScreen()
         Task {
             do {
-                let url = try await store.fetch(song, from: computer)
+                let url = try await store.fetch(song, from: source)
                 guard this == ask else { return }
                 loading = false
                 try player.play(url)
@@ -267,7 +313,7 @@ final class AppModel: ObservableObject {
                 return
             }
             // The one after, ready: in the background iOS allows no silence to fetch it in.
-            if let after { _ = try? await store.fetch(after, from: computer) }
+            if let after { _ = try? await store.fetch(after, from: source) }
         }
     }
 
@@ -315,7 +361,7 @@ final class AppModel: ObservableObject {
             defer { if this == ask { moving = nil } }
             do {
                 // Fetched before the computer stops, so there's no long silence.
-                let url = try await store.fetch(song, from: computer)
+                let url = try await store.fetch(song, from: source)
                 let now = try await computer.state()
                 try await computer.send(.pause)
                 guard this == ask else { return }
@@ -397,28 +443,28 @@ final class AppModel: ObservableObject {
     }
 
     private func resumeDownloads() {
-        store.resume(from: computer) { [weak self] song, problem in
+        store.resume(from: source) { [weak self] song, problem in
             self?.error = "\(song.title) didn't download: \(problem.localizedDescription)"
         }
     }
 
     /// Downloads looked over and set right: see `SongStore.resync`.
     func resync() async {
-        guard let computer, connected else {
-            error = "Resync needs your computer: open Reiner's Music on it, on the same Wi-Fi or Tailscale."
+        guard let from = source, online else {
+            error = "Resync needs your computer or your server: open Reiner's Music on it, on the same Wi-Fi or Tailscale."
             return
         }
-        await store.resync(from: computer) { [weak self] song, problem in
+        await store.resync(from: from) { [weak self] song, problem in
             self?.error = "\(song.title) didn't download: \(problem.localizedDescription)"
         }
     }
 
     func download(_ songs: [Song]) {
-        guard computer != nil else {
+        guard let from = source else {
             error = LinkError.notFound.localizedDescription
             return
         }
-        store.download(songs, from: computer) { [weak self] song, problem in
+        store.download(songs, from: from) { [weak self] song, problem in
             self?.error = "\(song.title) didn't download: \(problem.localizedDescription)"
         }
     }

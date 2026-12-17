@@ -32,11 +32,13 @@ struct RootView: View {
             page(ComputerView()).tabItem { Label("Computer", systemImage: "desktopcomputer") }
         }
         .sheet(isPresented: $showPlayer) { PlayerView().problems(model, shown: showPlayer) }
-        .alert("Link with this computer?", isPresented: offering, presenting: model.offered) { link in
+        .alert(model.offered?.isServer == true ? "Link with this server?" : "Link with this computer?", isPresented: offering, presenting: model.offered) { link in
             Button("Link") { model.accept(link) }
             Button("Cancel", role: .cancel) {}
         } message: { link in
-            Text("Only link if you just scanned this code from Reiner's Music on your own computer (\(link.hosts.first ?? "")).")
+            Text(link.isServer
+                 ? "Only link if someone you trust gave you this code for their Reiner's Music server (\(link.hosts.first ?? ""))."
+                 : "Only link if you just scanned this code from Reiner's Music on your own computer (\(link.hosts.first ?? "")).")
         }
         .problems(model, shown: !showPlayer)
     }

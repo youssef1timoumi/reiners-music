@@ -1,10 +1,16 @@
 import Foundation
 
-/// What the QR code on the computer says: `reinersmusic://pair?host=a,b&port=…&token=…`.
+/// What the QR code on the computer says: `reinersmusic://pair?host=a,b&port=…&token=…`,
+/// and a server's (`reiners-music --serve add-key`) with `&server=1`.
 public struct PairLink: Codable, Equatable, Sendable {
     public var hosts: [String]
     public var port: Int
     public var token: String
+    /// A server's: it searches and gives songs, and plays nothing. Absent in links kept
+    /// before there were servers.
+    public var server: Bool?
+
+    public var isServer: Bool { server == true }
 
     /// Nil for anything but a code for a computer on the home network: a web page can
     /// open such a link too, and mustn't point the app at a server of its own.
@@ -19,6 +25,7 @@ public struct PairLink: Codable, Equatable, Sendable {
         self.hosts = hosts
         self.port = port
         self.token = token
+        self.server = value("server") == "1" ? true : nil
     }
 
     static func isLocal(_ host: String) -> Bool {

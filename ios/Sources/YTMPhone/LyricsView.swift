@@ -18,7 +18,7 @@ struct LyricsView: View {
                 ContentUnavailableView {
                     Label("No lyrics", systemImage: "quote.bubble")
                 } description: {
-                    Text(model.computer == nil || !model.connected
+                    Text(model.source == nil || !model.online
                          ? "Lyrics come from your computer: play this song once while it's reachable, or download it."
                          : "None of the lyrics sources has this song.")
                 }
@@ -76,7 +76,7 @@ struct LyricsView: View {
     private func load() async {
         looked = false
         lyrics = store.lyricsKept(song.id)
-        if lyrics == nil, let pc = model.computer, let fresh = try? await pc.lyrics(song) {
+        if lyrics == nil, let pc = model.source, let fresh = try? await pc.lyrics(song) {
             guard !Task.isCancelled else { return }
             lyrics = fresh
             if !fresh.lines.isEmpty { store.keepLyrics(fresh, for: song.id) }
