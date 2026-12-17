@@ -9,7 +9,7 @@ enum Keychain {
     private static func item(_ slot: Slot) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "ytm-rs link",
+            kSecAttrService as String: "reiners-music link",
             kSecAttrAccount as String: slot.rawValue,
         ]
     }

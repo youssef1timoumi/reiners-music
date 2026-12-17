@@ -1,5 +1,5 @@
 version: 1
-bundleID: com.ytmrs.phone
+bundleID: com.youssef1timoumi.reinersmusic
 product: YTMPhone
 infoPath: Support/Info.plist
 iconPath: Support/AppIcon.png
