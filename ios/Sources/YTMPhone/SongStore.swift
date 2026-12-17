@@ -24,6 +24,13 @@ final class SongStore: ObservableObject {
     private var active: [String: Song] = [:]
     /// Stopped for the computer being out of reach: the rest wait for it.
     private var held = false
+    /// The downloads at work, each taking songs from `waiting` in turn.
+    private var workers: [UUID: Task<Void, Never>] = [:]
+    /// Which worker has which song, so stopping a song stops its worker.
+    private var workerOf: [String: UUID] = [:]
+    /// What the downloads were last started with: to start workers again after a stop.
+    private var lastSource: PCClient?
+    private var lastFailed: ((Song, Error) -> Void)?
     /// Bytes the downloads take.
     @Published private(set) var used: Int64 = 0
     /// Playlists and albums downloaded, newest first.
@@ -246,7 +253,8 @@ final class SongStore: ObservableObject {
         }
         loads[song.id] = load
         defer { loads[song.id] = nil }
-        let url = try await load.value
+        // Stopped downloads stop their request too.
+        let url = try await withTaskCancellationHandler { try await load.value } onCancel: { load.cancel() }
         prune(keeping: song.id)
         return url
     }
@@ -259,43 +267,84 @@ final class SongStore: ObservableObject {
         waiting += new.filter { seen.insert($0.id).inserted }
         saveQueue()
         held = false
-        for _ in 0 ..< max(0, Self.atOnce - downloading.count) {
-            Task { await work(pc, failed) }
+        lastSource = pc
+        lastFailed = failed
+        startWorkers()
+    }
+
+    private func startWorkers() {
+        guard let failed = lastFailed else { return }
+        let pc = lastSource
+        for _ in 0 ..< max(0, Self.atOnce - workers.count) where !waiting.isEmpty {
+            let id = UUID()
+            workers[id] = Task { [weak self] in
+                await self?.work(pc, failed, as: id)
+                self?.workers[id] = nil
+            }
         }
     }
 
     /// Carries on with those left, as when the app opened, or after the computer was away.
     func resume(from pc: PCClient?, failed: @escaping (Song, Error) -> Void) {
-        guard !waiting.isEmpty, downloading.isEmpty else { return }
+        guard !waiting.isEmpty, workers.isEmpty else { return }
         download([], from: pc, failed: failed)
     }
 
     var hasLeft: Bool { !waiting.isEmpty }
 
-    private func work(_ pc: PCClient?, _ failed: @escaping (Song, Error) -> Void) async {
-        while !held, !waiting.isEmpty {
+    private func work(_ pc: PCClient?, _ failed: @escaping (Song, Error) -> Void, as worker: UUID) async {
+        while !held, !Task.isCancelled, !waiting.isEmpty {
             let song = waiting.removeFirst()
             downloading.insert(song.id)
             active[song.id] = song
+            workerOf[song.id] = worker
             do {
                 try await keep(song, from: pc)
-            } catch let problem as LinkError where problem == .notFound || problem == .unlinked {
-                // Out of reach: it waits, first, with the rest, for the computer to be back.
+            } catch where Task.isCancelled {
+                // Stopped: nothing to tell.
+            } catch let problem as LinkError where problem == .unlinked {
                 waiting.insert(song, at: 0)
                 held = true
+            } catch let problem as LinkError where problem == .notFound {
+                // Out of reach, or only this song too slow? If the computer answers, it's the
+                // song: it fails alone and the rest go on, rather than it being tried for ever.
+                if let pc, (try? await pc.state()) != nil {
+                    failed(song, problem)
+                } else {
+                    waiting.insert(song, at: 0)
+                    held = true
+                }
             } catch {
                 // This one only: the rest go on.
                 failed(song, error)
             }
             downloading.remove(song.id)
             active[song.id] = nil
+            workerOf[song.id] = nil
             saveQueue()
         }
     }
 
+    /// Stops every download, those under way too.
     func cancelWaiting() {
         waiting.removeAll()
+        for worker in workers.values { worker.cancel() }
         saveQueue()
+    }
+
+    /// Stops these songs' downloads, under way or waiting; the others go on.
+    func stop(_ songs: [Song]) {
+        let ids = Set(songs.map(\.id))
+        waiting.removeAll { ids.contains($0.id) }
+        for id in ids {
+            if let worker = workerOf[id] {
+                workers[worker]?.cancel()
+                workers[worker] = nil
+            }
+        }
+        saveQueue()
+        // The stopped workers' share of what's left goes to new ones.
+        startWorkers()
     }
 
     private func keep(_ song: Song, from pc: PCClient?) async throws {

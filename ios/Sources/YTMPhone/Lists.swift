@@ -400,11 +400,11 @@ struct FetchedSongs: View {
             }
             HStack(spacing: 10) {
                 Button { model.play(songs ?? [], at: 0) } label: {
-                    Label("Play", systemImage: "play.fill").frame(maxWidth: .infinity)
+                    Label("Play", systemImage: "play.fill").lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 Button { model.playShuffled(songs ?? []) } label: {
-                    Label("Shuffle", systemImage: "shuffle").frame(maxWidth: .infinity)
+                    Label("Shuffle", systemImage: "shuffle").lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                 downloadAll
@@ -430,18 +430,28 @@ struct FetchedSongs: View {
         let going = songs.filter(store.isWaiting).count
         let done = !songs.isEmpty && left.isEmpty && (card == nil || store.savedList(card!.id) != nil)
         Button {
-            if let card { model.download(list: card, songs: songs) } else { model.download(left) }
+            if going > 0 {
+                // Tapped while it downloads: this list's downloads stop.
+                store.stop(songs)
+            } else if let card {
+                model.download(list: card, songs: songs)
+            } else {
+                model.download(left)
+            }
         } label: {
             if going > 0 {
-                ProgressView()
+                ZStack {
+                    ProgressView()
+                    Image(systemName: "stop.fill").font(.system(size: 8))
+                }
             } else {
                 Image(systemName: done ? "checkmark.circle.fill" : "arrow.down.circle")
             }
         }
         .buttonStyle(.bordered)
         // Every song here already, but not kept as a playlist yet: a tap keeps it as one.
-        .disabled(done || going > 0)
-        .accessibilityLabel(going > 0 ? "Downloading \(going) songs" : done ? "Downloaded" : "Download all")
+        .disabled(done)
+        .accessibilityLabel(going > 0 ? "Stop downloading \(going) songs" : done ? "Downloaded" : "Download all")
     }
 
     private func load() async {
@@ -661,11 +671,11 @@ struct DownloadsView: View {
             Section {
                 HStack(spacing: 10) {
                     Button { model.play(shown, at: 0) } label: {
-                        Label("Play", systemImage: "play.fill").frame(maxWidth: .infinity)
+                        Label("Play", systemImage: "play.fill").lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     Button { model.playShuffled(shown) } label: {
-                        Label("Shuffle", systemImage: "shuffle").frame(maxWidth: .infinity)
+                        Label("Shuffle", systemImage: "shuffle").lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
                 }

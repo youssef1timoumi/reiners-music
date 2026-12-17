@@ -35,6 +35,8 @@ public actor PCClient {
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         // A song the computer has to fetch first takes a while to start coming.
         config.timeoutIntervalForRequest = 120
+        // A song trickling in for ever doesn't hold its place in the downloads: 10 minutes at most.
+        config.timeoutIntervalForResource = 600
         session = URLSession(configuration: config)
     }
 
