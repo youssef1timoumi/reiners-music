@@ -41,6 +41,25 @@ struct RootView: View {
                  : "Only link if you just scanned this code from Reiner's Music on your own computer (\(link.hosts.first ?? "")).")
         }
         .problems(model, shown: !showPlayer)
+        // What was just put in the queue, for a moment.
+        .overlay(alignment: .top) {
+            if let text = model.added {
+                Label(text, systemImage: "text.badge.checkmark")
+                    .font(.footnote.weight(.semibold))
+                    .lineLimit(1)
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(.top, 6)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .accessibilityAddTraits(.isStaticText)
+            }
+        }
+        .animation(.spring(duration: 0.3), value: model.added)
+        .task(id: model.added) {
+            guard model.added != nil else { return }
+            try? await Task.sleep(for: .seconds(2))
+            model.added = nil
+        }
     }
 
     private var offering: Binding<Bool> {

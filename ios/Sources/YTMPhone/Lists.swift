@@ -65,6 +65,10 @@ struct SongRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button { model.playNext([song]) } label: { Label("Play next", systemImage: "text.insert") }.tint(.orange)
+            Button { model.addToQueue([song]) } label: { Label("Add to queue", systemImage: "text.append") }.tint(.indigo)
+        }
         .swipeActions {
             if store.isDownloaded(song) {
                 Button("Remove", role: .destructive) { store.delete(song) }
@@ -73,6 +77,9 @@ struct SongRow: View {
             }
         }
         .contextMenu {
+            Button("Play next", systemImage: "text.insert") { model.playNext([song]) }
+            Button("Add to queue", systemImage: "text.append") { model.addToQueue([song]) }
+            Divider()
             if store.isDownloaded(song) {
                 Button("Remove download", systemImage: "trash", role: .destructive) { store.delete(song) }
             } else {
@@ -403,10 +410,18 @@ struct FetchedSongs: View {
                     Label("Play", systemImage: "play.fill").lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .contextMenu {
+                    Button("Play next", systemImage: "text.insert") { model.playNext(songs ?? []) }
+                    Button("Add to queue", systemImage: "text.append") { model.addToQueue(songs ?? []) }
+                }
                 Button { model.playShuffled(songs ?? []) } label: {
                     Label("Shuffle", systemImage: "shuffle").lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
+                .contextMenu {
+                    Button("Play next", systemImage: "text.insert") { model.playNext(songs ?? []) }
+                    Button("Add to queue", systemImage: "text.append") { model.addToQueue(songs ?? []) }
+                }
                 downloadAll
             }
             .controlSize(.large)

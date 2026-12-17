@@ -402,23 +402,92 @@ struct SeekBar: View {
 
 struct QueueView: View {
     @EnvironmentObject var model: AppModel
+    @State private var showPlayed = false
 
     var body: some View {
         NavigationStack {
-            ScrollViewReader { scroll in
-                List {
-                    ForEach(Array(model.shownQueue.enumerated()), id: \.offset) { i, song in
-                        SongRow(song: song) { model.jump(i) }
-                            .listRowBackground(i == model.shownIndex ? Color.white.opacity(0.08) : Color.clear)
-                    }
-                }
-                .listStyle(.plain)
-                .onAppear {
-                    if let i = model.shownIndex { scroll.scrollTo(i, anchor: .center) }
-                }
+            Group {
+                if model.queueEditable { editable } else { computers }
             }
+            .listStyle(.plain)
             .navigationTitle(model.output == .computer ? "Queue on \(model.computerName)" : "Queue")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if model.queueEditable, !upNext.isEmpty {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Clear", role: .destructive) { model.clearUpNext() }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) { EditButton() }
+                }
+            }
+        }
+    }
+
+    private var played: [Song] {
+        guard let i = model.index else { return [] }
+        return Array(model.queue[..<i])
+    }
+
+    private var upNext: [Song] {
+        guard let i = model.index, model.queue.indices.contains(i) else { return model.queueEditable ? [] : model.shownQueue }
+        return Array(model.queue[(i + 1)...])
+    }
+
+    /// The phone's queue: what plays, then what's next, which moves and goes as you like.
+    private var editable: some View {
+        List {
+            if !played.isEmpty {
+                Section {
+                    if showPlayed {
+                        ForEach(Array(played.enumerated()), id: \.offset) { i, song in
+                            SongRow(song: song) { model.jump(i) }.opacity(0.6)
+                        }
+                    }
+                } header: {
+                    Button(showPlayed ? "Hide played (\(played.count))" : "Show played (\(played.count))") {
+                        withAnimation { showPlayed.toggle() }
+                    }
+                    .font(.footnote)
+                }
+            }
+            if let i = model.index, let now = model.current {
+                Section("Now playing") {
+                    SongRow(song: now) { model.jump(i) }
+                        .listRowBackground(Color.white.opacity(0.08))
+                }
+            }
+            Section {
+                if upNext.isEmpty {
+                    Text("Nothing next. Long-press a song, or swipe it right, to add it here.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                ForEach(Array(upNext.enumerated()), id: \.offset) { n, song in
+                    SongRow(song: song) { model.jump((model.index ?? 0) + 1 + n) }
+                }
+                .onMove { model.moveUpNext(from: $0, to: $1) }
+                .onDelete { model.removeUpNext(at: $0) }
+            } header: {
+                HStack {
+                    Text(model.shuffle ? "Up next (shuffled)" : "Up next")
+                    Spacer()
+                    if !upNext.isEmpty { Text("\(upNext.count) songs").foregroundStyle(.secondary) }
+                }
+            }
+        }
+    }
+
+    /// The computer's queue, as it is there.
+    private var computers: some View {
+        ScrollViewReader { scroll in
+            List {
+                ForEach(Array(model.shownQueue.enumerated()), id: \.offset) { i, song in
+                    SongRow(song: song) { model.jump(i) }
+                        .listRowBackground(i == model.shownIndex ? Color.white.opacity(0.08) : Color.clear)
+                }
+            }
+            .onAppear {
+                if let i = model.shownIndex { scroll.scrollTo(i, anchor: .center) }
+            }
         }
     }
 }

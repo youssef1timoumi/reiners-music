@@ -13,8 +13,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var pc: PCState?
     @Published private(set) var connected = false
     @Published private(set) var output: Output = .phone
-    @Published private(set) var queue: [Song] = []
-    @Published private(set) var index: Int?
+    @Published private(set) var queue: [Song] = [] { didSet { saveQueue() } }
+    @Published private(set) var index: Int? { didSet { saveQueue() } }
     @Published private(set) var loading = false
     /// Where the music is on its way to, while it moves.
     @Published private(set) var moving: Output?
@@ -48,6 +48,11 @@ final class AppModel: ObservableObject {
     private let name = UIDevice.current.name
 
     init() {
+        // The queue as it was when the app closed: it plays again from there with Play.
+        if let data = try? Data(contentsOf: Self.queueFile), let saved = try? JSONDecoder().decode(SavedQueue.self, from: data) {
+            queue = saved.songs
+            index = saved.index.flatMap { saved.songs.indices.contains($0) ? $0 : nil }
+        }
         link = Keychain.load()
         computer = link.map { PCClient(link: $0, name: name) }
         serverLink = Keychain.load(.server)
@@ -236,6 +241,67 @@ final class AppModel: ObservableObject {
         output = .phone
         queue = songs
         start(i)
+    }
+
+    // MARK: Queue
+
+    /// Whether the queue here can be changed: the computer's is changed on the computer.
+    var queueEditable: Bool { output == .phone }
+
+    /// Right after the song playing now, in their order.
+    func playNext(_ songs: [Song]) {
+        let songs = songs.filter { !$0.id.isEmpty }
+        guard !songs.isEmpty else { return }
+        guard queueEditable, let index, !queue.isEmpty else { return play(songs, at: 0) }
+        queue.insert(contentsOf: songs, at: index + 1)
+        added = songs.count == 1 ? "Playing next: \(songs[0].title)" : "Playing next: \(songs.count) songs"
+    }
+
+    /// At the end of the queue.
+    func addToQueue(_ songs: [Song]) {
+        let songs = songs.filter { !$0.id.isEmpty }
+        guard !songs.isEmpty else { return }
+        guard queueEditable, index != nil, !queue.isEmpty else { return play(songs, at: 0) }
+        queue.append(contentsOf: songs)
+        added = songs.count == 1 ? "Added to queue: \(songs[0].title)" : "Added \(songs.count) songs to the queue"
+    }
+
+    /// Up next, moved by drag: `from` and `to` count from the song after the one playing.
+    func moveUpNext(from: IndexSet, to: Int) {
+        guard queueEditable, let index else { return }
+        var next = Array(queue[(index + 1)...])
+        next.move(fromOffsets: from, toOffset: to)
+        queue = Array(queue[...index]) + next
+    }
+
+    /// Up next, taken out: offsets count from the song after the one playing.
+    func removeUpNext(at offsets: IndexSet) {
+        guard queueEditable, let index else { return }
+        var next = Array(queue[(index + 1)...])
+        next.remove(atOffsets: offsets)
+        queue = Array(queue[...index]) + next
+    }
+
+    /// Everything after the song playing now goes.
+    func clearUpNext() {
+        guard queueEditable, let index else { return }
+        queue = Array(queue[...index])
+    }
+
+    /// What was just put in the queue, shown for a moment.
+    @Published var added: String?
+
+    private static var queueFile: URL { URL.applicationSupportDirectory.appending(path: "playing.json") }
+
+    private struct SavedQueue: Codable {
+        var songs: [Song]
+        var index: Int?
+    }
+
+    private func saveQueue() {
+        // The computer's queue isn't this one: only the phone's is kept.
+        let saved = SavedQueue(songs: Array(queue.prefix(2000)), index: index)
+        if let data = try? JSONEncoder().encode(saved) { try? data.write(to: Self.queueFile, options: .atomic) }
     }
 
     func playShuffled(_ songs: [Song]) {
