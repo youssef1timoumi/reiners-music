@@ -273,6 +273,14 @@ impl Phone {
         seen.as_ref().filter(|(_, at, _)| at.elapsed() < NEARBY).map(|(name, ..)| name.clone())
     }
 
+    /// The linked phone's name as last heard, even with its app closed now.
+    pub fn last_heard(&self) -> Option<String> {
+        if !self.is_running() {
+            return None;
+        }
+        self.inner.seen.lock().unwrap().as_ref().map(|(name, ..)| name.clone())
+    }
+
     /// What the phone plays, while the music plays there and not here: then the buttons
     /// here work the phone (`ask`).
     pub fn speaker(&self) -> Option<PhoneNow> {

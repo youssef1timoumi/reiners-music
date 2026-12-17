@@ -131,6 +131,8 @@ settings-output-device-desc-system = Where the music plays: this computer's spea
 settings-this-computer = This computer
 settings-on-your-network = On your network
 settings-your-iphone = Your iPhone
+# { $name } is the iPhone's name, as it gives it.
+settings-iphone-open-app = Open Reiner's Music on { $name } to play there
 settings-playing-on = Playing on { $name }
 # The player bar's "Play on" button, with speakers picked that aren't playing (not found yet, or let go of while nothing plays).
 settings-play-on-picked = Play on: { $name }

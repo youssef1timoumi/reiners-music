@@ -4464,14 +4464,24 @@ pub(super) fn play_on_menu(app: &mut App, opened: bool, popup: egui::Popup, widt
                     ui.close();
                 }
             }
-            // The linked phone, while its app is open: picked, the music goes on there.
+            // The linked phone: picked while its app is open, the music goes on there.
+            // With the app closed it's still shown, with how to bring it in.
             let on_phone = app.phone.speaker().is_some();
-            if let Some(name) = app.phone.nearby() {
+            let nearby = app.phone.nearby();
+            if let Some(name) = nearby.clone().or_else(|| app.phone.last_heard()) {
                 widgets::menu_divider(ui);
                 super::nowplaying::menu_caption(ui, tr!("settings-your-iphone"));
-                if option_row_marked(ui, &name, None, on_phone).clicked() && !on_phone {
-                    app.phone.hand_off();
-                    ui.close();
+                if nearby.is_some() {
+                    if option_row_marked(ui, &name, Some(theme::icon::CAST), on_phone).clicked() && !on_phone {
+                        app.phone.hand_off();
+                        ui.close();
+                    }
+                } else {
+                    ui.add_enabled_ui(false, |ui| option_row_marked(ui, &name, Some(theme::icon::CAST), false));
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        ui.label(egui::RichText::new(tr!("settings-iphone-open-app", name = name.as_str())).font(theme::regular(12.0)).color(theme::text_dim()));
+                    });
                 }
             }
             widgets::menu_divider(ui);
