@@ -613,7 +613,7 @@ settings-whats-new-in = What's new in { $version }
 
 ## About
 
-settings-about-tagline = A fast, native YouTube Music client.
+settings-about-tagline = Your music, fast and native, on your computer and your phone.
 settings-copy = Copy
 settings-copy-version-tip = Double-click to copy the version
 settings-version-copied = Version copied

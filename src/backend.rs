@@ -3095,7 +3095,20 @@ impl Backend {
             // Age-restricted or Premium-only: only signed-in web players get it.
             Err(e) if needs_account(&e) => {
                 log::info!("{video_id} needs a signed-in player ({e:#})");
-                let session = self.api.account().ok_or_else(|| anyhow::anyhow!("sign in to play this song"))?;
+                let Some(session) = self.api.account() else {
+                    // Signed out, and asked if it's a bot (a server's address, often): iOS
+                    // Producer may still give the song, where an age check it wouldn't.
+                    if bot_check(&e) && !self.refused(video_id, Source::IosProducer) {
+                        match self.resolve_from(Source::IosProducer, video_id, Want::Aac).await {
+                            Ok(s) => {
+                                log::info!("{video_id}: visionOS asked for a bot check; iOS Producer plays it");
+                                return Ok((Source::IosProducer, s));
+                            }
+                            Err(ios) => log::info!("{video_id}: iOS Producer can't play it either ({ios:#})"),
+                        }
+                    }
+                    anyhow::bail!("sign in to play this song");
+                };
                 self.signed_in(&session, video_id, want, bot_check(&e)).await
             }
             // visionOS answers the same for a video that's gone, one blocked where the
