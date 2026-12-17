@@ -161,21 +161,10 @@ impl App {
         });
     }
 
-    /// Mirror playback to a Stream Deck plugin, and keep the socket open only while the
-    /// setting is on. Cheap every frame: clients are told only when the snapshot changes.
-    pub(super) fn sync_remote(&mut self, ctx: &egui::Context) {
-        if !self.remote_enabled {
-            if self.remote.is_running() {
-                self.remote.stop();
-            }
-            return;
-        }
-        if !self.remote.is_running() {
-            let wake = ctx.clone();
-            self.remote.start(move || wake.request_repaint());
-        }
+    /// What plays, as the Stream Deck plugin and the linked phone are told it.
+    fn remote_snapshot(&self) -> crate::remote::Snapshot {
         let track = self.playing_track();
-        self.remote.publish(crate::remote::Snapshot {
+        crate::remote::Snapshot {
             title: track.map(|t| t.title.clone()).unwrap_or_default(),
             artist: track.map(|t| t.artist_line()).unwrap_or_default(),
             album: track.and_then(|t| t.album.as_ref().map(|a| a.name.clone())),
@@ -192,7 +181,67 @@ impl App {
             volume: (self.audio.volume() * 100.0).round() / 100.0,
             position: self.audio.status.position().as_secs(),
             duration: self.audio.status.duration().map(|d| d.as_secs()).unwrap_or(0),
+        }
+    }
+
+    /// Keep the linked phone's server open while the setting is on, and tell it what plays
+    /// a few times a second at most.
+    pub(super) fn sync_phone(&mut self, ctx: &egui::Context) {
+        if !self.phone_enabled {
+            self.phone_qr = None;
+            if self.phone.is_running() {
+                self.phone.stop();
+            }
+            return;
+        }
+        if !self.phone.is_running() {
+            self.phone.start();
+        }
+        // While the music plays on the phone, nothing plays here: a song picked here goes
+        // there instead, and the phone pauses this when it has it.
+        if self.phone.speaker().is_some() {
+            if self.generation != self.phone_generation {
+                self.phone.hand_off();
+            }
+            if self.playing() {
+                self.audio.send(crate::audio::AudioCmd::Pause);
+            }
+        }
+        self.phone_generation = self.generation;
+        // The window may be hidden, and nothing else would move the position along.
+        if self.playing() {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+        const EVERY: Duration = Duration::from_millis(250);
+        if let Some(wait) = self.phone_told.and_then(|t| EVERY.checked_sub(t.elapsed())) {
+            ctx.request_repaint_after(wait);
+            return;
+        }
+        self.phone_told = Some(std::time::Instant::now());
+        let offset = self.queue.index.unwrap_or(0).saturating_sub(20);
+        self.phone.publish(crate::phone::State {
+            player: self.remote_snapshot(),
+            position_ms: self.audio.status.position().as_millis() as u64,
+            queue: self.queue.entries.iter().skip(offset).take(crate::phone::QUEUE_SHOWN).map(|e| (&e.track).into()).collect(),
+            index: self.queue.index.map(|i| i - offset),
+            offset,
         });
+    }
+
+    /// Mirror playback to a Stream Deck plugin, and keep the socket open only while the
+    /// setting is on. Cheap every frame: clients are told only when the snapshot changes.
+    pub(super) fn sync_remote(&mut self, ctx: &egui::Context) {
+        if !self.remote_enabled {
+            if self.remote.is_running() {
+                self.remote.stop();
+            }
+            return;
+        }
+        if !self.remote.is_running() {
+            let wake = ctx.clone();
+            self.remote.start(move || wake.request_repaint());
+        }
+        self.remote.publish(self.remote_snapshot());
         // The window may be hidden, and nothing else would move the position along.
         if self.playing() {
             ctx.request_repaint_after(Duration::from_secs(1));

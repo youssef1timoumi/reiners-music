@@ -1,0 +1,5 @@
+version: 1
+bundleID: com.ytmrs.phone
+product: YTMPhone
+infoPath: Support/Info.plist
+iconPath: Support/AppIcon.png

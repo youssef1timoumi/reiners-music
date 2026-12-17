@@ -130,6 +130,7 @@ settings-output-device-desc = Where the music plays: this computer's speakers or
 settings-output-device-desc-system = Where the music plays: this computer's speakers or headphones, or a speaker on your network (with Find speakers on your network on). One picked that isn't there leaves it to the system's default until it's back.
 settings-this-computer = This computer
 settings-on-your-network = On your network
+settings-your-iphone = Your iPhone
 settings-playing-on = Playing on { $name }
 # The player bar's "Play on" button, with speakers picked that aren't playing (not found yet, or let go of while nothing plays).
 settings-play-on-picked = Play on: { $name }
@@ -365,6 +366,11 @@ settings-app-icon-warp = Warp
 
 settings-stream-deck = Stream Deck
 settings-stream-deck-desc = Let a Stream Deck plugin on this computer control playback.
+settings-phone-link = iPhone link
+settings-phone-link-desc = Let your iPhone, on the same Wi-Fi, control playback and take songs with it. Only turn this on in a network you trust.
+settings-phone-link-scan = Scan this with your iPhone's Camera to link the ytm-rs phone app. Anyone with this code can control playback, so keep it to yourself.
+settings-phone-link-new-code = New code
+settings-phone-link-error = The iPhone link couldn't start: { $error }
 settings-lastfm-connected = Scrobbling what you play to { $name }'s profile.
 settings-lastfm-allow = Allow ytm-rs on the Last.fm page that opened in your browser.
 # After "Last.fm: ", when signing in wasn't allowed on that page in time.

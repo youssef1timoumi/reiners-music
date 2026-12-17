@@ -3777,6 +3777,13 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
             toggle(ui, &mut remote_enabled, tr!("settings-stream-deck"));
         });
         divider(ui);
+        setting_row(ui, tr!("settings-phone-link"), Some(tr!("settings-phone-link-desc")), |ui| {
+            toggle(ui, &mut app.phone_enabled, tr!("settings-phone-link"));
+        });
+        if app.phone_enabled && filter_hit(tr!("settings-phone-link")) {
+            phone_code(app, ui);
+        }
+        divider(ui);
         let busy = app.lastfm_busy.load(Ordering::Relaxed);
         let available = crate::lastfm::available();
         let desc = match &app.lastfm_user {
@@ -3840,6 +3847,53 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
         }
     });
     app.remote_enabled = remote_enabled;
+}
+
+/// The QR code that links an iPhone, and a button for a new one.
+fn phone_code(app: &mut App, ui: &mut Ui) {
+    if let Some(e) = app.phone.error() {
+        ui.label(egui::RichText::new(tr!("settings-phone-link-error", error = e)).font(theme::regular(12.5)).color(theme::text_dim()));
+    }
+    // Just switched on: it starts, and gets its first secret, after this frame.
+    if !app.phone.is_running() {
+        ui.ctx().request_repaint();
+        return;
+    }
+    if app.phone_qr.is_none() {
+        let link = app.phone.link();
+        match qr_image(&link) {
+            Some(image) => app.phone_qr = Some((link, ui.ctx().load_texture("phone-link", image, egui::TextureOptions::NEAREST))),
+            None => return,
+        }
+    }
+    let mut again = false;
+    ui.horizontal(|ui| {
+        if let Some((_, code)) = &app.phone_qr {
+            ui.add(egui::Image::new((code.id(), vec2(200.0, 200.0))).alt_text(tr!("settings-phone-link")));
+        }
+        ui.add_space(14.0);
+        ui.vertical(|ui| {
+            ui.add(egui::Label::new(egui::RichText::new(tr!("settings-phone-link-scan")).font(theme::regular(12.5)).color(theme::text_dim())).wrap());
+            ui.add_space(10.0);
+            again = pill(ui, tr!("settings-phone-link-new-code"), None, false).clicked();
+        });
+    });
+    ui.add_space(14.0);
+    if again {
+        app.phone.new_code();
+        app.phone_qr = None;
+    }
+}
+
+/// `text` as a QR code, black on white with the quiet edge scanners need, one pixel a square.
+fn qr_image(text: &str) -> Option<egui::ColorImage> {
+    const EDGE: i32 = 4;
+    let code = qrcodegen::QrCode::encode_text(text, qrcodegen::QrCodeEcc::Medium).ok()?;
+    let side = code.size() + 2 * EDGE;
+    let pixels = (0..side * side)
+        .map(|i| if code.get_module(i % side - EDGE, i / side - EDGE) { Color32::BLACK } else { Color32::WHITE })
+        .collect();
+    Some(egui::ColorImage::new([side as usize; 2], pixels))
 }
 
 /// Settings › Updates.
@@ -4341,6 +4395,11 @@ fn system_default() -> &'static str {
 /// they're not there. Speakers are found in the background, so this is read afresh.
 pub(super) fn destination_label(app: &App) -> String {
     use crate::destination::{self, Destination};
+    if app.phone.speaker().is_some()
+        && let Some(name) = app.phone.nearby()
+    {
+        return name;
+    }
     let missing = || if app.destination_name.is_empty() { tr!("settings-not-connected", name = "?") } else { tr!("settings-not-connected", name = app.destination_name.as_str()) };
     match &app.destination {
         Destination::Local(None) => system_default().to_owned(),
@@ -4393,13 +4452,25 @@ pub(super) fn play_on_menu(app: &mut App, opened: bool, popup: egui::Popup, widt
             super::nowplaying::menu_caption(ui, tr!("settings-this-computer"));
             let speaker = Some(theme::icon::MONITOR_SPEAKER);
             // A sound card plays at once: nothing to watch, so the menu closes as it did.
-            if option_row_marked(ui, system_default(), speaker, app.destination == Destination::Local(None)).clicked() {
+            // While the music plays on the phone, it's the phone that's marked.
+            let here = app.phone.speaker().is_none();
+            if option_row_marked(ui, system_default(), speaker, here && app.destination == Destination::Local(None)).clicked() {
                 pick = Some((Destination::Local(None), String::new()));
                 ui.close();
             }
             for d in &app.output_devices {
-                if option_row_marked(ui, &d.name, speaker, app.destination == Destination::Local(Some(d.id.clone()))).clicked() {
+                if option_row_marked(ui, &d.name, speaker, here && app.destination == Destination::Local(Some(d.id.clone()))).clicked() {
                     pick = Some((Destination::Local(Some(d.id.clone())), d.name.clone()));
+                    ui.close();
+                }
+            }
+            // The linked phone, while its app is open: picked, the music goes on there.
+            let on_phone = app.phone.speaker().is_some();
+            if let Some(name) = app.phone.nearby() {
+                widgets::menu_divider(ui);
+                super::nowplaying::menu_caption(ui, tr!("settings-your-iphone"));
+                if option_row_marked(ui, &name, None, on_phone).clicked() && !on_phone {
+                    app.phone.hand_off();
                     ui.close();
                 }
             }
@@ -4446,6 +4517,10 @@ pub(super) fn play_on_menu(app: &mut App, opened: bool, popup: egui::Popup, widt
         });
     });
     if let Some((to, name)) = pick {
+        // Picked while the music plays on the phone: it comes back to play here.
+        if app.phone.speaker().is_some() {
+            app.phone.ask("give", None);
+        }
         app.audio.send(crate::audio::AudioCmd::SetDestination(to.clone()));
         app.destination = to;
         app.destination_name = name;

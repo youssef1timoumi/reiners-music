@@ -261,6 +261,7 @@ impl App {
                     self.play_song_version();
                 }
             }
+            Action::Seek(secs) if self.phone.speaker().is_some() => self.phone.ask("seek", Some(f64::from(secs.max(0.0)))),
             Action::Seek(secs) => {
                 self.seek_to(Duration::from_secs_f32(secs.max(0.0)));
                 self.lyric_view.resume();

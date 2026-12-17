@@ -131,6 +131,9 @@ impl App {
         for cmd in self.remote.drain() {
             self.on_remote(cmd);
         }
+        for cmd in self.phone.drain() {
+            self.on_phone(cmd);
+        }
         // Playing here (not at a jam host's position): where it's left is noted.
         if self.left_from.is_none() && !self.jam.guest() && self.audio.status.started(self.generation) {
             self.left_from = self.current().map(|t| t.id.clone());
@@ -182,6 +185,20 @@ impl App {
                 None if !q.is_empty() || self.logged_in => self.backend.request(Req::Suggest { query: q, round: self.suggest_round }),
                 None => {}
             }
+        }
+    }
+
+    fn on_phone(&mut self, cmd: crate::phone::Cmd) {
+        use crate::phone::Cmd as Phone;
+        match cmd {
+            Phone::Player(cmd) => self.on_remote(cmd),
+            Phone::Pause if self.playing() => self.toggle_here(),
+            Phone::Resume if !self.playing() => self.toggle_here(),
+            Phone::Pause | Phone::Resume => {}
+            Phone::Seek(s) => self.apply(Action::Seek(s)),
+            Phone::Jump(i) if i < self.queue.entries.len() => self.apply(Action::QueueJump(i)),
+            Phone::Jump(_) => {}
+            Phone::Play { tracks, index, at } => self.play_from_phone(tracks, index, at),
         }
     }
 

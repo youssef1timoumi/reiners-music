@@ -652,6 +652,12 @@ pub struct AudioHandle {
 }
 
 impl AudioHandle {
+    /// One that plays nothing, for tests of what only holds it.
+    #[cfg(test)]
+    pub fn silent() -> Self {
+        Self { tx: crossbeam_channel::unbounded().0, status: Arc::new(AudioStatus::default()) }
+    }
+
     pub fn send(&self, cmd: AudioCmd) {
         let _ = self.tx.send(cmd);
     }

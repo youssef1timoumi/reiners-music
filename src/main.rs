@@ -50,6 +50,7 @@ mod node;
 mod notify;
 mod open;
 mod opus;
+mod phone;
 mod preset;
 mod recognize;
 mod remote;

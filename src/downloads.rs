@@ -739,6 +739,35 @@ pub fn all() -> Vec<Track> {
     found.into_iter().map(|(_, t)| t).collect()
 }
 
+/// Albums and playlists downloaded into folders of their own: the list's id, its folder's
+/// name, and its songs whose files are still there, in file name order. Disk work.
+pub fn lists() -> Vec<(String, String, Vec<Track>)> {
+    let entries: Vec<(String, Entry)> = {
+        let st = STATE.read().unwrap();
+        st.index.iter().filter(|(_, e)| e.list.is_some()).map(|(id, e)| (id.clone(), e.clone())).collect()
+    };
+    let mut lists: HashMap<String, (String, Vec<(PathBuf, Track)>)> = HashMap::new();
+    for (id, e) in entries {
+        if !e.path.is_file() {
+            continue;
+        }
+        let Some(list) = e.list.clone() else { continue };
+        let name = e.path.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let path = e.path.clone();
+        let slot = lists.entry(list).or_insert_with(|| (name, Vec::new()));
+        slot.1.push((path, listed(id, e)));
+    }
+    let mut out: Vec<(String, String, Vec<Track>)> = lists
+        .into_iter()
+        .map(|(id, (name, mut songs))| {
+            songs.sort_by(|a, b| a.0.cmp(&b.0));
+            (id, name, songs.into_iter().map(|(_, t)| t).collect())
+        })
+        .collect();
+    out.sort_by_key(|l| l.1.to_lowercase());
+    out
+}
+
 /// How many songs have been saved this session. Read before `all`: `saved_since` from
 /// it gives the ones saved after.
 pub fn saves() -> usize {
@@ -911,6 +940,15 @@ fn retag(video_id: &str) {
     if let (Some(audio), Some(set)) = (path(video_id), saved_lyrics(video_id)) {
         tag_lyrics(&audio, video_id, &set);
     }
+}
+
+/// The lyrics the listener would see for `video_id`, of `set`: their picked source, or the
+/// first in their order with some, and how much later than written they're shown (ms).
+pub fn chosen_lyrics(video_id: &str, set: &LyricsSet) -> Option<(crate::lyrics::Lyrics, i32)> {
+    let c = CHOICE.read().unwrap();
+    let source = crate::lyrics::choose(&c.order, &c.pins, video_id, set)?;
+    let shift = c.offsets.get(&format!("{video_id}|{}", source.key())).map_or(0, |s| (s * 1000.0).round() as i32);
+    Some((set.get(source)?.clone(), shift))
 }
 
 /// Write the lyrics tag `video_id`'s file should have, when it has something else.

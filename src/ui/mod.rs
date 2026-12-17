@@ -474,6 +474,16 @@ pub struct App {
     /// Local WebSocket for a Stream Deck plugin. Off until Connections enables it.
     remote: crate::remote::Remote,
     remote_enabled: bool,
+    /// The companion iPhone app's server. Off until Connections enables it.
+    phone: crate::phone::Phone,
+    phone_enabled: bool,
+    /// When the phone was last told what plays.
+    phone_told: Option<std::time::Instant>,
+    /// The song started last (`generation`) as the phone saw it: one started here while the
+    /// music plays on the phone goes to the phone.
+    phone_generation: u64,
+    /// The QR code on show, and the link it says.
+    phone_qr: Option<(String, egui::TextureHandle)>,
     /// The Last.fm account scrobbles go to; a sign-in in progress and its outcome.
     lastfm_user: Option<String>,
     lastfm_busy: Arc<AtomicBool>,
@@ -1060,6 +1070,8 @@ impl App {
         theme::set_font_choice(&dev_var("YTM_FONT").map(str::to_owned).or_else(|| get("font")).unwrap_or_default());
         let discord_enabled = get("discord_enabled").is_none_or(|v| v == "1");
         let remote_enabled = get("remote_enabled").is_some_and(|v| v == "1");
+        let phone_enabled = get("phone_enabled").is_some_and(|v| v == "1");
+        let phone = crate::phone::Phone::new(backend.clone());
         let app_icon = crate::appicon::load(backend.data_dir());
         let offline_playlist_scope = backend.playlist_cache_scope();
         let offline_playlists = offline_playlists::Snapshots::load(backend.data_dir(), offline_playlist_scope.as_ref());
@@ -1124,6 +1136,11 @@ impl App {
             artist_pics: HashMap::new(),
             remote: crate::remote::Remote::new(),
             remote_enabled,
+            phone,
+            phone_enabled,
+            phone_told: None,
+            phone_generation: 0,
+            phone_qr: None,
             lastfm_user: crate::lastfm::user(),
             lastfm_busy: Default::default(),
             lastfm_result: Default::default(),
@@ -2110,6 +2127,7 @@ impl eframe::App for App {
             self.restore_art();
         }
         self.sync_remote(ctx);
+        self.sync_phone(ctx);
         self.sync_tempo();
         self.sync_discord(ctx);
         self.sync_song_notification(ctx);
@@ -2673,6 +2691,7 @@ impl eframe::App for App {
         storage.set_string("discord_enabled", b(self.discord_enabled));
         storage.set_string("discord", serde_json::to_string(&self.discord_prefs).unwrap_or_default());
         storage.set_string("remote_enabled", b(self.remote_enabled));
+        storage.set_string("phone_enabled", b(self.phone_enabled));
         storage.set_string("default_theme", b(false));
         if dev_var("YTM_APPEARANCE").is_none() {
             storage.set_string("appearance", self.appearance.key().to_owned());

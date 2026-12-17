@@ -1,0 +1,483 @@
+import LinkCore
+import MediaPlayer
+import SwiftUI
+
+enum Output { case phone, computer }
+
+/// The queue, where it plays, and the link with the computer.
+@MainActor
+final class AppModel: ObservableObject {
+    @Published private(set) var link: PairLink?
+    /// A code just scanned, waiting for a yes.
+    @Published var offered: PairLink?
+    @Published private(set) var pc: PCState?
+    @Published private(set) var connected = false
+    @Published private(set) var output: Output = .phone
+    @Published private(set) var queue: [Song] = []
+    @Published private(set) var index: Int?
+    @Published private(set) var loading = false
+    /// Where the music is on its way to, while it moves.
+    @Published private(set) var moving: Output?
+    @Published var error: String?
+    @Published var shuffle = false
+    @Published var repeatOne = false
+
+    let player = Player()
+    let store = SongStore()
+
+    private(set) var computer: PCClient?
+    /// When `pc` came, to move its position along between answers.
+    private var heardAt = Date()
+    /// Which song was asked for last: an earlier one that comes late isn't played.
+    private var ask = 0
+    private var artwork: (id: String, art: MPMediaItemArtwork)?
+    /// The computer's handoff count last seen: when it goes up, the music comes here.
+    private var handoff: Int?
+    /// Whether the computer's been heard since the app opened: what it plays is shown then.
+    private var heardOnce = false
+    /// The computer's last ask done: each is done once.
+    private var asked: Int?
+    /// Asks in a row the computer didn't answer: a blip isn't taken for gone.
+    private var misses = 0
+    private let name = UIDevice.current.name
+
+    init() {
+        link = Keychain.load()
+        computer = link.map { PCClient(link: $0, name: name) }
+        player.onFinished = { [weak self] in self?.finished() }
+        player.onChange = { [weak self] in self?.showOnLockScreen() }
+        takeCommands()
+    }
+
+    // MARK: Link
+
+    func opened(_ url: URL) {
+        if let link = PairLink(url.absoluteString) {
+            offered = link
+        } else {
+            error = "That code isn't from ytm-rs on your network."
+        }
+    }
+
+    func accept(_ new: PairLink) {
+        link = new
+        Keychain.save(new)
+        computer = PCClient(link: new, name: name)
+        pc = nil
+        handoff = nil
+        Task { await refresh() }
+    }
+
+    func unlink() {
+        link = nil
+        computer = nil
+        pc = nil
+        connected = false
+        output = .phone
+        handoff = nil
+        Keychain.save(nil)
+    }
+
+    /// Runs while the app is on screen.
+    func follow() async {
+        while !Task.isCancelled {
+            await refresh()
+            // Often enough for the computer's "Play on" to be quick to answer.
+            try? await Task.sleep(for: .seconds(output == .computer ? 1 : 2))
+        }
+    }
+
+    private func refresh() async {
+        guard let computer else { return }
+        // Here only once there's music here, or on its way: else the computer plays as usual.
+        let here = moving == .phone || (moving == nil && output == .phone && player.isLoaded)
+        await computer.report(here: here, id: here ? current?.id : nil, seconds: player.position, playing: player.playing)
+        do {
+            let state = try await computer.state()
+            pc = state
+            heardAt = Date()
+            connected = true
+            misses = 0
+            // Downloads left when the app closed, or when the computer went away.
+            if store.hasLeft { resumeDownloads() }
+            // Opened while the computer plays and nothing plays here: that's what's shown.
+            if !heardOnce {
+                heardOnce = true
+                if output == .phone, !player.isLoaded, state.playing { output = .computer }
+            }
+            // Sent here from the computer's "Play on".
+            if let count = state.handoff {
+                if let before = handoff, count > before, !loading { takeFromComputer(play: true) }
+                handoff = count
+            }
+            // The computer's buttons, for the music here.
+            let asks = state.asks ?? []
+            if let last = asked {
+                for ask in asks where ask.n > last { obey(ask) }
+            }
+            asked = asks.map(\.n).max() ?? asked ?? 0
+        } catch is CancellationError {
+            return
+        } catch let problem {
+            let was = connected
+            connected = false
+            // Out of reach, what's played is played here: downloads still play.
+            misses += 1
+            if output == .computer, misses >= 3 { output = .phone }
+            if was, problem as? LinkError == .unlinked { error = problem.localizedDescription }
+        }
+    }
+
+    // MARK: What plays
+
+    var current: Song? {
+        switch output {
+        case .phone:
+            guard let index, queue.indices.contains(index) else { return nil }
+            return queue[index]
+        case .computer:
+            guard let pc, !pc.title.isEmpty else { return nil }
+            return pc.current ?? Song(id: "", title: pc.title, artist: pc.artist, album: pc.album, cover: pc.cover_url)
+        }
+    }
+
+    var playing: Bool { output == .phone ? player.playing : pc?.playing ?? false }
+
+    var duration: Double {
+        switch output {
+        case .phone: return player.isLoaded ? player.duration : Double(current?.duration ?? 0)
+        case .computer: return pc?.duration ?? 0
+        }
+    }
+
+    var position: Double {
+        guard output == .computer else { return player.position }
+        guard let pc else { return 0 }
+        let since = pc.playing ? Date().timeIntervalSince(heardAt) : 0
+        return min(pc.position_ms / 1000 + since, pc.duration)
+    }
+
+    /// The computer's name as it gives it.
+    var computerName: String { pc?.computer ?? "Computer" }
+
+    var shownQueue: [Song] { output == .phone ? queue : pc?.queue ?? [] }
+    var shownIndex: Int? { output == .phone ? index : pc?.index }
+
+    func play(_ songs: [Song], at i: Int) {
+        guard songs.indices.contains(i) else { return }
+        if output == .computer, connected {
+            // A long list goes as far as it'll be heard.
+            let first = max(0, i - 20)
+            let some = Array(songs[first ..< min(songs.count, i + 480)])
+            tell { try await $0.play(some, index: i - first, at: 0) }
+            return
+        }
+        // Without the computer, only what's on the phone can play.
+        if !connected {
+            let here = songs.enumerated().filter { store.isHere($0.element) }
+            guard let at = here.firstIndex(where: { $0.offset >= i }) ?? here.indices.last else {
+                error = "This song isn't downloaded. Connect to your computer to play it, or download it first."
+                return
+            }
+            if here[at].offset != i {
+                error = "This song isn't downloaded. Playing the next one that is."
+            }
+            output = .phone
+            queue = here.map(\.element)
+            start(at)
+            return
+        }
+        output = .phone
+        queue = songs
+        start(i)
+    }
+
+    func playShuffled(_ songs: [Song]) {
+        guard !songs.isEmpty else { return }
+        shuffle = true
+        play(songs.shuffled(), at: 0)
+    }
+
+    func toggle() {
+        if output == .computer { return tell(.toggle) }
+        if player.playing {
+            player.pause()
+        } else if player.isLoaded {
+            do { try player.resume() } catch { self.error = error.localizedDescription }
+        } else if let index, !loading {
+            start(index)
+        }
+    }
+
+    func next() {
+        if output == .computer { return tell(.next) }
+        if let i = following() { start(i) }
+    }
+
+    func previous() {
+        if output == .computer { return tell(.prev) }
+        guard let index else { return }
+        if player.position > 3 || index == 0 { player.seek(0) } else { start(index - 1) }
+    }
+
+    func seek(_ seconds: Double) {
+        if output == .computer { tell(.seek(seconds)) } else { player.seek(seconds) }
+    }
+
+    func jump(_ i: Int) {
+        if output == .computer { tell(.jump(i + (pc?.offset ?? 0))) } else { start(i) }
+    }
+
+    private func following() -> Int? {
+        guard let index else { return nil }
+        if shuffle, queue.count > 1 { return queue.indices.filter { $0 != index }.randomElement() }
+        return queue.indices.contains(index + 1) ? index + 1 : nil
+    }
+
+    private func finished() {
+        if repeatOne, let index { return start(index) }
+        if let i = following() {
+            start(i)
+        } else {
+            player.stop()
+            showOnLockScreen()
+        }
+    }
+
+    private func start(_ i: Int) {
+        guard queue.indices.contains(i) else { return }
+        index = i
+        ask += 1
+        let this = ask
+        let song = queue[i]
+        let after = shuffle || !queue.indices.contains(i + 1) ? nil : queue[i + 1]
+        loading = true
+        player.stop()
+        showOnLockScreen()
+        Task {
+            do {
+                let url = try await store.fetch(song, from: computer)
+                guard this == ask else { return }
+                loading = false
+                try player.play(url)
+            } catch {
+                guard this == ask else { return }
+                loading = false
+                self.error = error.localizedDescription
+                return
+            }
+            // The one after, ready: in the background iOS allows no silence to fetch it in.
+            if let after { _ = try? await store.fetch(after, from: computer) }
+        }
+    }
+
+    // MARK: Moving the music
+
+    /// Whether the computer is playing something that could come here.
+    var computerPlaying: Bool { connected && pc?.playing == true && pc?.current != nil }
+
+    func move(to new: Output) {
+        guard moving == nil else { return }
+        switch new {
+        // Here already, but the computer plays: it's taken from there.
+        case .phone where output == .phone && !computerPlaying: return
+        case .computer where output == .computer: return
+        case .phone: takeFromComputer()
+        case .computer: giveToComputer()
+        }
+    }
+
+    private func obey(_ ask: Ask) {
+        guard output == .phone else { return }
+        switch ask.cmd {
+        case "toggle": toggle()
+        case "next": next()
+        case "prev": previous()
+        case "seek": if let s = ask.value { seek(s) }
+        case "give": move(to: .computer)
+        default: break
+        }
+    }
+
+    /// What the computer plays goes on here, from where it is; `play`, playing even if
+    /// it was paused there (a song picked there while the music plays here).
+    private func takeFromComputer(play: Bool = false) {
+        guard let computer, let state = pc, let song = state.current else {
+            if output == .computer { error = "Nothing from your computer's queue is playing to bring here." }
+            output = .phone
+            return
+        }
+        ask += 1
+        let this = ask
+        loading = true
+        moving = .phone
+        Task {
+            defer { if this == ask { moving = nil } }
+            do {
+                // Fetched before the computer stops, so there's no long silence.
+                let url = try await store.fetch(song, from: computer)
+                let now = try await computer.state()
+                try await computer.send(.pause)
+                guard this == ask else { return }
+                loading = false
+                output = .phone
+                queue = state.queue
+                index = state.index
+                try player.play(url, at: now.current?.id == song.id ? now.position_ms / 1000 : 0)
+                // As it was before it moved: the computer pauses as soon as it knows the music is coming here.
+                if !state.playing, !play { player.pause() }
+            } catch {
+                guard this == ask else { return }
+                loading = false
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    /// What plays here goes on on the computer.
+    private func giveToComputer() {
+        guard let computer else {
+            error = LinkError.notFound.localizedDescription
+            return
+        }
+        guard let index, player.isLoaded else {
+            output = .computer
+            return
+        }
+        let first = max(0, index - 20)
+        let songs = Array(queue[first ..< min(queue.count, index + 480)])
+        let at = player.position
+        let was = player.playing
+        player.pause()
+        moving = .computer
+        Task {
+            defer { moving = nil }
+            do {
+                try await computer.play(songs, index: index - first, at: at)
+                player.stop()
+                output = .computer
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+                try? await Task.sleep(for: .milliseconds(500))
+                await refresh()
+            } catch {
+                if was { try? player.resume() }
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func tell(_ command: Command) {
+        tell { try await $0.send(command) }
+    }
+
+    private func tell(_ what: @escaping @Sendable (PCClient) async throws -> Void) {
+        guard let computer else {
+            error = LinkError.notFound.localizedDescription
+            return
+        }
+        Task {
+            do {
+                try await what(computer)
+                // Long enough for the computer to have done it.
+                try? await Task.sleep(for: .milliseconds(400))
+                await refresh()
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    // MARK: Downloads
+
+    /// The whole of a playlist or album, kept as one: songs added to it later come too
+    /// when it's opened again.
+    func download(list card: ListCard, songs: [Song]) {
+        store.keepList(card, songs: songs)
+        download(songs)
+    }
+
+    private func resumeDownloads() {
+        store.resume(from: computer) { [weak self] song, problem in
+            self?.error = "\(song.title) didn't download: \(problem.localizedDescription)"
+        }
+    }
+
+    /// Downloads looked over and set right: see `SongStore.resync`.
+    func resync() async {
+        guard let computer, connected else {
+            error = "Resync needs your computer: open ytm-rs on it, on the same Wi-Fi or Tailscale."
+            return
+        }
+        await store.resync(from: computer) { [weak self] song, problem in
+            self?.error = "\(song.title) didn't download: \(problem.localizedDescription)"
+        }
+    }
+
+    func download(_ songs: [Song]) {
+        guard computer != nil else {
+            error = LinkError.notFound.localizedDescription
+            return
+        }
+        store.download(songs, from: computer) { [weak self] song, problem in
+            self?.error = "\(song.title) didn't download: \(problem.localizedDescription)"
+        }
+    }
+
+    // MARK: Lock screen
+
+    private func takeCommands() {
+        let center = MPRemoteCommandCenter.shared()
+        func on(_ command: MPRemoteCommand, _ act: @escaping @MainActor @Sendable () -> Void) {
+            command.addTarget { @Sendable _ in
+                Task { @MainActor in act() }
+                return .success
+            }
+        }
+        on(center.playCommand) { [weak self] in
+            if let self, !self.playing { self.toggle() }
+        }
+        on(center.pauseCommand) { [weak self] in self?.player.pause() }
+        on(center.togglePlayPauseCommand) { [weak self] in self?.toggle() }
+        on(center.nextTrackCommand) { [weak self] in self?.next() }
+        on(center.previousTrackCommand) { [weak self] in self?.previous() }
+        center.changePlaybackPositionCommand.addTarget { @Sendable [weak self] event in
+            guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            let time = event.positionTime
+            Task { @MainActor [weak self] in self?.seek(time) }
+            return .success
+        }
+    }
+
+    func showOnLockScreen() {
+        guard output == .phone, let song = current else { return }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: song.title,
+            MPMediaItemPropertyArtist: song.artist,
+            MPMediaItemPropertyPlaybackDuration: duration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: player.position,
+            MPNowPlayingInfoPropertyPlaybackRate: player.playing ? Double(player.speed) : 0,
+        ]
+        if let album = song.album { info[MPMediaItemPropertyAlbumTitle] = album }
+        if let artwork, artwork.id == song.id {
+            info[MPMediaItemPropertyArtwork] = artwork.art
+        } else {
+            loadArtwork(song)
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func loadArtwork(_ song: Song) {
+        guard let url = store.cover(song.id) ?? song.cover.flatMap({ URL(string: $0) }) else { return }
+        Task {
+            guard let (data, _) = try? await URLSession.shared.data(from: url), let image = UIImage(data: data),
+                  current?.id == song.id, artwork?.id != song.id else { return }
+            artwork = (song.id, Self.art(image))
+            showOnLockScreen()
+        }
+    }
+
+    /// Made off the main actor: iOS asks for the picture on a thread of its own.
+    private nonisolated static func art(_ image: UIImage) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+    }
+}

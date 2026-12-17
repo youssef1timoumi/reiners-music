@@ -2015,6 +2015,59 @@ impl Backend {
     }
 
     /// Saved playlists and albums.
+    /// Songs for the linked phone's search (`phone.rs`).
+    pub async fn phone_search(&self, query: &str) -> anyhow::Result<Vec<Track>> {
+        ytm::search_songs(&self.api, query, self.api.account().is_some()).await
+    }
+
+    /// The account's playlists and albums for the linked phone; none signed out.
+    pub async fn phone_library(&self) -> anyhow::Result<(Vec<model::Card>, Vec<model::Card>)> {
+        if self.api.account().is_none() {
+            return Ok(Default::default());
+        }
+        let (playlists, albums) = tokio::join!(ytm::saved_playlists(&self.api), ytm::saved_albums(&self.api));
+        Ok((playlists?, albums.inspect_err(|e| log::warn!("saved albums didn't load: {e:#}")).unwrap_or_default()))
+    }
+
+    /// A song's lyrics from every source, for the linked phone: a downloaded song's saved
+    /// ones when there are, as for playing it here.
+    pub async fn phone_lyrics(&self, t: &Track) -> crate::lyrics::LyricsSet {
+        self.lyrics_for(t).await
+    }
+
+    /// An album's or playlist's name and songs, for the linked phone.
+    pub async fn phone_list(&self, target: &Target) -> anyhow::Result<(String, Vec<Track>)> {
+        self.tracks_of(target, self.api.account().is_some()).await
+    }
+
+    /// A song for the linked phone, as a plain .m4a, which is what iOS plays: the file
+    /// downloaded here when it's one, else fetched for it. Nothing is saved here.
+    pub async fn phone_song(&self, video_id: &str) -> anyhow::Result<Vec<u8>> {
+        let id = video_id.to_owned();
+        let kept = tokio::task::spawn_blocking(move || {
+            let path = crate::downloads::path(&id).filter(|p| p.extension().is_some_and(|e| e == "m4a"))?;
+            std::fs::read(path).ok()
+        });
+        let audio = match kept.await? {
+            Some(audio) => audio,
+            None => {
+                let (source, s) = self.resolve(video_id, Want::Aac).await?;
+                anyhow::ensure!(s.starts.is_none() && !s.opus, "this song has no file the phone can play");
+                log::info!("phone link: {video_id}: {} bytes from {source:?}", s.size);
+                let shared = s.buffer(false);
+                self.note_refusal(&shared, source, video_id);
+                let refresh = Some(self.refresher(source, video_id, &s));
+                stream::download(self.http(), s.media, s.user_agent, shared.clone(), refresh).await;
+                if let Some(e) = shared.error() {
+                    anyhow::bail!("{e}");
+                }
+                shared.bytes().ok_or_else(|| anyhow::anyhow!("the download stopped early"))?
+            }
+        };
+        anyhow::ensure!(audio.get(4..8) == Some(b"ftyp"), "this song has no file the phone can play");
+        Ok(tokio::task::spawn_blocking(move || crate::m4a::unfragment(&audio).unwrap_or(audio)).await?)
+    }
+
     async fn library(&self) -> anyhow::Result<Resp> {
         let api = &*self.api;
         // Liked songs are Liked Music, loaded like any playlist. Each half shows

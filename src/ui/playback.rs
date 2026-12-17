@@ -325,6 +325,25 @@ impl App {
 
     /// The queue was replaced (`played`): its song starts.
     fn start_queue(&mut self, played: bool, start: Start) {
+        self.start_queue_at(played, Duration::ZERO, start);
+    }
+
+    /// Songs the linked phone was playing go on here, from where they were.
+    pub(super) fn play_from_phone(&mut self, tracks: Vec<Track>, index: usize, at: Duration) {
+        if self.jam.guest() {
+            return;
+        }
+        self.queue_source = None;
+        self.queue_list = None;
+        let queued = super::jam::to_come(self);
+        let played = self.queue.replace(tracks, index, None);
+        if played {
+            super::jam::requeue(self, queued);
+        }
+        self.start_queue_at(played, at, Start::Usual);
+    }
+
+    fn start_queue_at(&mut self, played: bool, at: Duration, start: Start) {
         if !played {
             return;
         }
@@ -334,7 +353,7 @@ impl App {
         self.recoveries = 0;
         // Its first song starts from the setting, not the switch's choice of before.
         self.video_choice = None;
-        self.start_current(Duration::ZERO, true, start);
+        self.start_current(at, true, start);
     }
 
     /// Whatever was about to play doesn't: something else does.
@@ -1090,6 +1109,9 @@ impl App {
         if self.jam.guest() {
             return jam::request(self, crate::jam::Cmd::Skip);
         }
+        if self.phone.speaker().is_some() {
+            return self.phone.ask("next", None);
+        }
         if !self.queue.advance() {
             return;
         }
@@ -1130,6 +1152,9 @@ impl App {
         if self.jam.guest() {
             return jam::request(self, crate::jam::Cmd::Prev);
         }
+        if self.phone.speaker().is_some() {
+            return self.phone.ask("prev", None);
+        }
         if self.audio.status.position() > Duration::from_secs(3) {
             self.seek_to(Duration::ZERO);
             return;
@@ -1150,7 +1175,16 @@ impl App {
         }
     }
 
+    /// Play or pause: the phone's, while the music plays on the linked phone.
     pub(super) fn toggle(&mut self) {
+        if self.phone.speaker().is_some() {
+            return self.phone.ask("toggle", None);
+        }
+        self.toggle_here();
+    }
+
+    /// Play or pause here, whatever plays on the phone.
+    pub(super) fn toggle_here(&mut self) {
         self.offline_play_pending = None;
         if self.queue.index.is_none() {
             return;

@@ -1,0 +1,168 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+public enum LinkError: LocalizedError, Equatable {
+    case notFound
+    case unlinked
+    case refused(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notFound: return "Can't reach your computer. Is ytm-rs open, with iPhone link on, on the same Wi-Fi?"
+        case .unlinked: return "Your computer has a new code. Scan it to link again."
+        case .refused(let why): return why
+        }
+    }
+}
+
+/// Talks to ytm-rs on the computer.
+public actor PCClient {
+    public nonisolated let link: PairLink
+    /// Told to the computer, which offers this phone in its "Play on" while the app asks.
+    private let name: String?
+    /// What plays on the phone, told with each request (`report`).
+    private var now: String?
+    private let session: URLSession
+    /// The address that answered last.
+    private var found: String?
+
+    public init(link: PairLink, name: String? = nil) {
+        self.link = link
+        self.name = name
+        let config = URLSessionConfiguration.ephemeral
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        // A song the computer has to fetch first takes a while to start coming.
+        config.timeoutIntervalForRequest = 120
+        session = URLSession(configuration: config)
+    }
+
+    public func state() async throws -> PCState { try await get("/v1/state", timeout: 5) }
+    public func library() async throws -> Library { try await get("/v1/library") }
+    public func downloads() async throws -> [Song] { try await get("/v1/downloads") }
+    /// Playlists and albums downloaded on the computer. Older versions of the desktop app have none.
+    public func offline() async throws -> [OfflineList] { try await get("/v1/offline") }
+    public func lyrics(_ song: Song) async throws -> Lyrics {
+        var query = ["id": song.id, "title": song.title, "artist": song.artist]
+        if let album = song.album { query["album"] = album }
+        if let duration = song.duration { query["duration"] = String(duration) }
+        return try await get("/v1/lyrics", query, timeout: 40)
+    }
+    public func search(_ text: String) async throws -> [Song] { try await get("/v1/search", ["q": text]) }
+    public func list(_ card: ListCard) async throws -> SongList { try await get("/v1/list", ["kind": card.kind, "id": card.id]) }
+
+    /// The song's .m4a.
+    public func song(_ id: String) async throws -> Data {
+        let data = try await ask("GET", "/v1/song/\(id)", timeout: 120)
+        guard data.count > 8, data[data.startIndex + 4 ..< data.startIndex + 8].elementsEqual("ftyp".utf8) else {
+            throw LinkError.refused("That isn't a song.")
+        }
+        return data
+    }
+
+    /// Where the music plays and what it is, for the computer: while it's this phone, the
+    /// computer's buttons work the phone.
+    public func report(here: Bool, id: String?, seconds: Double, playing: Bool) {
+        var parts = URLComponents()
+        parts.queryItems = [
+            URLQueryItem(name: "out", value: here ? "phone" : "computer"),
+            URLQueryItem(name: "id", value: id ?? ""),
+            URLQueryItem(name: "pos", value: String(Int(max(seconds, 0) * 1000))),
+            URLQueryItem(name: "play", value: playing ? "1" : "0"),
+        ]
+        now = parts.percentEncodedQuery
+    }
+
+    public func send(_ command: Command) async throws {
+        _ = try await ask("POST", "/v1/cmd", body: JSONSerialization.data(withJSONObject: command.json), timeout: 5)
+    }
+
+    /// Play these on the computer.
+    public func play(_ songs: [Song], index: Int, at seconds: Double) async throws {
+        struct Play: Encodable {
+            var songs: [Song]
+            var index: Int
+            var position_ms: Int
+        }
+        let play = Play(songs: songs, index: index, position_ms: Int(max(seconds, 0) * 1000))
+        _ = try await ask("POST", "/v1/play", body: JSONEncoder().encode(play), timeout: 10)
+    }
+
+    private func get<T: Decodable>(_ path: String, _ query: [String: String] = [:], timeout: Double = 30) async throws -> T {
+        try JSONDecoder().decode(T.self, from: await ask("GET", path, query, timeout: timeout))
+    }
+
+    private func ask(_ method: String, _ path: String, _ query: [String: String] = [:], body: Data? = nil, timeout: Double) async throws -> Data {
+        let host = try await host()
+        do {
+            return try await ask(host, method, path, query, body: body, timeout: timeout)
+        } catch let e as URLError {
+            if e.code == .cancelled { throw CancellationError() }
+            // It may be at another address now: looked for again next time.
+            found = nil
+            throw LinkError.notFound
+        }
+    }
+
+    private func ask(_ host: String, _ method: String, _ path: String, _ query: [String: String], body: Data?, timeout: Double) async throws -> Data {
+        var url = URLComponents()
+        url.scheme = "http"
+        url.host = host
+        url.port = link.port
+        url.path = path
+        if !query.isEmpty {
+            url.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+            // A plus stays a plus: the computer reads it as a space otherwise.
+            url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
+        guard let full = url.url else { throw LinkError.notFound }
+        var request = URLRequest(url: full, timeoutInterval: timeout)
+        request.httpMethod = method
+        request.httpBody = body
+        request.setValue("Bearer \(link.token)", forHTTPHeaderField: "Authorization")
+        if let name = name?.addingPercentEncoding(withAllowedCharacters: .alphanumerics) {
+            request.setValue(name, forHTTPHeaderField: "X-Phone-Name")
+        }
+        if let now { request.setValue(now, forHTTPHeaderField: "X-Phone-Now") }
+        let (data, response) = try await session.data(for: request)
+        switch (response as? HTTPURLResponse)?.statusCode {
+        case 200: return data
+        case 401: throw LinkError.unlinked
+        default:
+            struct Why: Decodable { var error: String }
+            throw LinkError.refused((try? JSONDecoder().decode(Why.self, from: data))?.error ?? "Your computer couldn't do that.")
+        }
+    }
+
+    /// The first of the computer's addresses to answer, all asked at once.
+    private func host() async throws -> String {
+        if let found { return found }
+        let answer = await withTaskGroup(of: Result<String, LinkError>.self) { group in
+            for host in link.hosts {
+                group.addTask {
+                    do {
+                        _ = try await self.ask(host, "GET", "/v1/state", [:], body: nil, timeout: 4)
+                        return .success(host)
+                    } catch {
+                        return .failure(error as? LinkError ?? .notFound)
+                    }
+                }
+            }
+            var why = LinkError.notFound
+            for await result in group {
+                switch result {
+                case .success(let host):
+                    group.cancelAll()
+                    return Result<String, LinkError>.success(host)
+                case .failure(let e):
+                    if e != .notFound { why = e }
+                }
+            }
+            return .failure(why)
+        }
+        let host = try answer.get()
+        found = host
+        return host
+    }
+}
