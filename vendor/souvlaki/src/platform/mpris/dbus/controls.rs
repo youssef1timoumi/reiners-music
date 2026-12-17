@@ -199,17 +199,17 @@ impl MediaControls {
         self.send_internal_event(InternalEvent::ChangeVolume(volume))
     }
 
-    /// ytm-rs: whether shuffle is on (MPRIS's `Shuffle`). (Only available on MPRIS)
+    /// reiners-music: whether shuffle is on (MPRIS's `Shuffle`). (Only available on MPRIS)
     pub fn set_shuffle(&mut self, shuffle: bool) -> Result<(), Error> {
         self.send_internal_event(InternalEvent::ChangeShuffle(shuffle))
     }
 
-    /// ytm-rs: what repeats (MPRIS's `LoopStatus`). (Only available on MPRIS)
+    /// reiners-music: what repeats (MPRIS's `LoopStatus`). (Only available on MPRIS)
     pub fn set_loop_status(&mut self, loop_status: LoopStatus) -> Result<(), Error> {
         self.send_internal_event(InternalEvent::ChangeLoopStatus(loop_status))
     }
 
-    /// ytm-rs: the position jumped (a seek, a skip, a stall), for MPRIS's `Seeked`. Media
+    /// reiners-music: the position jumped (a seek, a skip, a stall), for MPRIS's `Seeked`. Media
     /// widgets count on from the last position they had, so they'd stay wrong without
     /// it. Send it after `set_playback` with the new position. (Only available on MPRIS)
     pub fn seeked(&mut self, position: Duration) -> Result<(), Error> {
@@ -257,7 +257,7 @@ where
         }),
     );
 
-    // ytm-rs: this loop used to take one change, then wait up to a second for a method
+    // reiners-music: this loop used to take one change, then wait up to a second for a method
     // call, so the OS heard about changes once a second, and a song change (several of
     // them) seconds late (#144). Now method calls are answered as they come, and all the
     // changes waiting go out together.
@@ -294,7 +294,7 @@ where
                     state.volume = volume;
                     changed_properties.insert("Volume".to_owned(), Variant(Box::new(volume)));
                 }
-                // ytm-rs: shuffle and repeat, which media widgets can also set (see
+                // reiners-music: shuffle and repeat, which media widgets can also set (see
                 // interfaces.rs), go out as they change like the rest.
                 InternalEvent::ChangeShuffle(shuffle) => {
                     state.shuffle = shuffle;
@@ -312,7 +312,7 @@ where
         }
 
         let path = Path::new("/org/mpris/MediaPlayer2").unwrap();
-        // ytm-rs: nothing but a `Seeked` in this batch: no empty PropertiesChanged.
+        // reiners-music: nothing but a `Seeked` in this batch: no empty PropertiesChanged.
         if !changed_properties.is_empty() {
             let properties_changed = PropertiesPropertiesChanged {
                 interface_name: "org.mpris.MediaPlayer2.Player".to_owned(),
@@ -321,7 +321,7 @@ where
             };
             conn.send(properties_changed.to_emit_message(&path)).ok();
         }
-        // ytm-rs: after the new position, so a widget that reads Position on `Seeked` gets
+        // reiners-music: after the new position, so a widget that reads Position on `Seeked` gets
         // it. In microseconds, as MPRIS has it.
         if let Some(position) = seeked {
             if let Some(make) = seeked_signal.lock().unwrap().as_ref() {

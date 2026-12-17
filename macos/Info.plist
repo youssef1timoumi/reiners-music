@@ -7,11 +7,11 @@
 	<key>CFBundleDisplayName</key>
 	<string>YT Music</string>
 	<key>CFBundleExecutable</key>
-	<string>ytm-rs</string>
+	<string>reiners-music</string>
 	<key>CFBundleIconFile</key>
-	<string>ytm-rs</string>
+	<string>reiners-music</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.grapedjuice.ytm-rs</string>
+	<string>io.github.youssef1timoumi.reiners-music</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>

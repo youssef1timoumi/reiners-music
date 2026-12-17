@@ -30,7 +30,6 @@ pub const CLASSIC: &str = "classic";
 
 pub static ALL: &[Variant] = &[
     Variant { id: CLASSIC, label: || crate::tr!("settings-app-icon-classic"), ico: include_bytes!("../assets/icon/icon.ico"), badge: include_bytes!("../site/badge/classic.png") },
-    variant!("official", || "YT Music"),
     variant!("smilering", || crate::tr!("settings-app-icon-smile-ring")),
     variant!("gear", || crate::tr!("settings-app-icon-rust-gear")),
     variant!("wave", || crate::tr!("settings-app-icon-waveform")),
@@ -42,7 +41,7 @@ pub static ALL: &[Variant] = &[
 ];
 
 /// Where the website serves the icons' badges (`site/badge`).
-const BADGE_BASE: &str = "https://grapedjuice.github.io/ytm-rs/badge/";
+const BADGE_BASE: &str = "https://youssef1timoumi.github.io/reiners-music/badge/";
 
 pub fn get(id: &str) -> &'static Variant {
     ALL.iter().find(|v| v.id == id).unwrap_or(&ALL[0])
@@ -97,9 +96,8 @@ const ICON_CANVAS: u32 = 256;
 /// Apple's icon grid puts the body at about 80% of the canvas (824 of 1024 px); the other icons
 /// are full-bleed squares, so they shrink to this.
 const DOCK_BODY: u32 = 208;
-/// The classic logo is already padded inside its canvas and wider than tall (about 242 px of 256
-/// wide), so it shrinks by 0.85 to land at the same visible width as the others.
-const CLASSIC_BODY: u32 = 218;
+/// The classic logo fills its canvas edge to edge, like the others, so it shrinks as they do.
+const CLASSIC_BODY: u32 = DOCK_BODY;
 
 /// `img` shrunk to `body` px square and centered on a transparent canvas of its own size.
 fn inset(img: &image::RgbaImage, body: u32) -> image::RgbaImage {
@@ -444,8 +442,8 @@ mod shortcuts {
             let (user, common) = (dir.join("user"), dir.join("common"));
             let (exe, icon) = (std::env::current_exe().unwrap(), dir.join("wave.ico"));
             std::fs::write(&icon, b"icon").unwrap();
-            let shared = common.join("ytm-rs").join("ytm-rs.lnk");
-            let own = user.join("ytm-rs").join("ytm-rs.lnk");
+            let shared = common.join("reiners-music").join("reiners-music.lnk");
+            let own = user.join("reiners-music").join("reiners-music.lnk");
             make_link(&shared, &exe);
 
             let mut changed = Vec::new();
@@ -474,8 +472,8 @@ mod shortcuts {
             let other = dir.join("other.ico");
             std::fs::write(&icon, b"icon").unwrap();
             std::fs::write(&other, b"not this exe").unwrap();
-            let own = user.join("ytm-rs").join("ytm-rs.lnk");
-            make_link(&common.join("ytm-rs").join("ytm-rs.lnk"), &exe);
+            let own = user.join("reiners-music").join("reiners-music.lnk");
+            make_link(&common.join("reiners-music").join("reiners-music.lnk"), &exe);
             make_link(&own, &other);
 
             let mut changed = Vec::new();
@@ -541,7 +539,7 @@ mod shortcuts {
 
 /// Linux: GNOME and KDE show the icon of the app's .desktop file, not the window's
 /// (a Wayland window has none), so the chosen icon goes there (#146): into the user's
-/// own ytm-rs.desktop, install.sh's, or else a copy of the system's (the .deb's, the
+/// own reiners-music.desktop, install.sh's, or else a copy of the system's (the .deb's, the
 /// .rpm's, the Arch package's) that goes again for Classic. Only an entry that launches
 /// this exe.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -550,11 +548,11 @@ mod desktop {
 
     use super::Variant;
 
-    const FILE: &str = "ytm-rs.desktop";
-    /// The icon the entry comes with: the theme's ytm-rs, the classic one.
-    const CLASSIC_ICON: &str = "ytm-rs";
+    const FILE: &str = "reiners-music.desktop";
+    /// The icon the entry comes with: the theme's reiners-music, the classic one.
+    const CLASSIC_ICON: &str = "reiners-music";
     /// Marks a copy of the system's entry as ours, so Classic removes it again.
-    const COPY: &str = "X-ytm-rs-Icon-Copy=true";
+    const COPY: &str = "X-reiners-music-Icon-Copy=true";
 
     /// How many entries were changed (0 or 1).
     pub fn sync(v: &Variant, data_dir: &Path) -> anyhow::Result<usize> {
@@ -569,7 +567,7 @@ mod desktop {
         let apps = data_home.join("applications");
         let changed = sync_at(icon.as_deref(), &apps, &system, &std::env::current_exe()?)?;
         if changed {
-            // GLib finds the `ytm-rs://` handler in the MIME cache of the entry's own
+            // GLib finds the `reiners-music://` handler in the MIME cache of the entry's own
             // folder, and a copy here hides the system's entry along with its cache line.
             let _ = std::process::Command::new("update-desktop-database").arg("-q").arg(&apps).status();
         }
@@ -690,7 +688,7 @@ mod desktop {
     mod tests {
         use super::*;
 
-        const ENTRY: &str = "[Desktop Entry]\nType=Application\nName=YT Music\nExec=EXE\nIcon=ytm-rs\nStartupWMClass=ytm-rs\nMimeType=x-scheme-handler/ytm-rs;\n\n[Desktop Action x]\nIcon=other\n";
+        const ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Reiner's Music\nExec=EXE\nIcon=reiners-music\nStartupWMClass=reiners-music\nMimeType=x-scheme-handler/reiners-music;\n\n[Desktop Action x]\nIcon=other\n";
 
         fn scratch(name: &str) -> PathBuf {
             let dir = std::env::temp_dir().join(format!("ytm-desktop-{name}-{}", std::process::id()));
@@ -713,7 +711,7 @@ mod desktop {
             assert_eq!(icon_line(&f), "Icon=/d/icons/wave.png");
             assert!(is_copy(&f) && f.ends_with("[Desktop Action x]\nIcon=other\n"));
             // Back again: as it was.
-            assert_eq!(with_icon(&f, "ytm-rs", false), ENTRY);
+            assert_eq!(with_icon(&f, "reiners-music", false), ENTRY);
             assert_eq!(icon_line(&with_icon("[Desktop Entry]\nName=x\n", "a.png", false)), "Icon=a.png");
         }
 
@@ -757,7 +755,7 @@ mod desktop {
         fn another_copy_of_the_apps_entry_is_left_alone() {
             let dir = scratch("other");
             let (user, system, exe) = (dir.join("user"), dir.join("system"), std::env::current_exe().unwrap());
-            let other = dir.join("ytm-rs");
+            let other = dir.join("reiners-music");
             std::fs::write(&other, b"not this exe").unwrap();
             for d in [&user, &system] {
                 std::fs::create_dir_all(d).unwrap();
@@ -823,8 +821,8 @@ mod tests {
     #[test]
     fn classic_and_the_others_are_about_as_wide_in_the_dock() {
         let width = |id| visible_width(&inset(&get(id).rgba(256).unwrap(), get(id).dock_body()));
-        let (classic, official) = (width(CLASSIC), width("official"));
-        assert!(classic.abs_diff(official) <= 8, "classic {classic}, official {official}");
+        let (classic, other) = (width(CLASSIC), width("vinyl"));
+        assert!(classic.abs_diff(other) <= 8, "classic {classic}, vinyl {other}");
     }
 
     const MACOS_ICON: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icon/icon-macos.png");

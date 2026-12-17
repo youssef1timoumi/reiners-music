@@ -3,7 +3,7 @@
 jam-start = Start a jam
 jam-end = End the jam
 jam-leave = Leave the jam
-jam-intro = Start a jam and friends hear what you play, at the same moment. Everyone listens on their own ytm-rs, and anyone can add songs.
+jam-intro = Start a jam and friends hear what you play, at the same moment. Everyone listens on their own Reiner's Music, and anyone can add songs.
 jam-guest = Guest
 jam-name = Your name
 jam-name-desc = What others in the jam see.
@@ -43,6 +43,8 @@ jam-became-host = You're the host now
 jam-host-only-playback = Only the host can control playback
 jam-host-only = Only the host can do that
 jam-connection-lost = Lost the connection to the jam
+# This build has no jam server: one is deployed from server/ and given at build time.
+jam-no-server = Jam isn't set up in this build of Reiner's Music: it needs a jam server.
 jam-not-found = No jam with that code. Check it and try again
 jam-code-taken = That jam code is taken, try again
 jam-full = That jam is full

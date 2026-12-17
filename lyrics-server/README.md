@@ -1,4 +1,4 @@
-# ytm-rs lyrics proxy
+# reiners-music lyrics proxy
 
 A caching proxy in front of the Better Lyrics API. It's a Cloudflare Worker written in Rust
 with [workers-rs](https://github.com/cloudflare/workers-rs). Clients call this worker, which
@@ -209,9 +209,9 @@ limits a key per minute and per day and answers 429 with `Retry-After` over eith
 on (capped at 3600 seconds). If the API refuses the key (401 or 403), the worker answers 503 and
 logs "upstream auth rejected".
 
-User-Agent: the API requires a `ytm-rs/...` one. If the client's `User-Agent` starts with
-`ytm-rs/`, it is forwarded (printable ASCII only, at most 200 characters). Otherwise the worker
-sends `ytm-rs/lyrics-proxy-<version> (+https://github.com/grapedjuice/ytm-rs)`
+User-Agent: the API requires a `reiners-music/...` one. If the client's `User-Agent` starts with
+`reiners-music/`, it is forwarded (printable ASCII only, at most 200 characters). Otherwise the worker
+sends `reiners-music/lyrics-proxy-<version> (+https://github.com/youssef1timoumi/reiners-music)`
 (`upstream_user_agent` in `src/lib.rs`).
 
 ## Deploy (going live)
@@ -230,9 +230,9 @@ npx wrangler deploy
 
 In `wrangler.jsonc`, replace the KV namespace id with the id from the second command (the file holds the operator's production id).
 
-The worker (`ytm-rs-lyrics`) comes up at `https://ytm-rs-lyrics.<your-subdomain>.workers.dev`.
+The worker (`reiners-music-lyrics`) comes up at `https://reiners-music-lyrics.<your-subdomain>.workers.dev`.
 Then send the operator the invalidate URL, `https://<worker>.<subdomain>.workers.dev/invalidate`
-(here `https://ytm-rs-lyrics.<your-subdomain>.workers.dev/invalidate`).
+(here `https://reiners-music-lyrics.<your-subdomain>.workers.dev/invalidate`).
 
 ## Develop and test
 
@@ -246,7 +246,7 @@ cargo clippy --all-targets -- -D warnings
 ```
 
 To try the whole worker locally, with no account, run a small mock of the API (anything that
-answers `POST /v2/lyrics` with an SSE body, counts its requests, and expects `x-api-key: testkey` and a `ytm-rs/` User-Agent), put dummy values in
+answers `POST /v2/lyrics` with an SSE body, counts its requests, and expects `x-api-key: testkey` and a `reiners-music/` User-Agent), put dummy values in
 `.dev.vars` (it is gitignored), and start wrangler (the rate limit bindings work locally too):
 
 ```

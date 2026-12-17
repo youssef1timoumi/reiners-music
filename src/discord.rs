@@ -14,14 +14,19 @@ use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
 use serde::{Deserialize, Serialize};
 
 /// Application ID from the Discord Developer Portal. Its name is what Discord shows
-/// as "Listening to <name>" in the profile card.
-const CLIENT_ID: &str = "1521756469433991299";
+/// as "Listening to <name>" in the profile card. Your own application's, given at build
+/// time in `REINERS_DISCORD_CLIENT_ID` (`YTM_DISCORD_ID` overrides it at run time); with
+/// neither, the status isn't shown.
+const CLIENT_ID: &str = match option_env!("REINERS_DISCORD_CLIENT_ID") {
+    Some(s) => s,
+    None => "",
+};
 
 /// That application's name, unless the listener gives another.
-pub const APP_NAME: &str = "Youtube Music";
+pub const APP_NAME: &str = "Reiner's Music";
 
-/// ytm-rs's icon, from its website: the example song's artwork in Settings' preview.
-pub const ICON: &str = "https://grapedjuice.github.io/ytm-rs/icon-192.png";
+/// reiners-music's icon, from its website: the example song's artwork in Settings' preview.
+pub const ICON: &str = "https://youssef1timoumi.github.io/reiners-music/icon-192.png";
 
 const RETRY: Duration = Duration::from_secs(15);
 
@@ -364,6 +369,10 @@ pub struct Discord {
 impl Discord {
     pub fn spawn() -> Option<Self> {
         let id = std::env::var("YTM_DISCORD_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| CLIENT_ID.to_owned());
+        if id.trim().is_empty() {
+            log::info!("discord: no application id in this build, so no status");
+            return None;
+        }
         let (tx, rx) = crossbeam_channel::unbounded();
         std::thread::Builder::new().name("discord".into()).spawn(move || run(&id, rx)).ok()?;
         Some(Self { tx })
@@ -610,7 +619,7 @@ mod tests {
     fn badge_can_be_the_picked_app_icon() {
         let prefs = Prefs { badge: BadgeShows::AppIcon, ..Prefs::default() };
         let a = serde_json::to_value(activity(&Card::new(&song(), &prefs))).unwrap();
-        assert_eq!(a["assets"]["small_image"], "https://grapedjuice.github.io/ytm-rs/badge/vinyl.png");
+        assert_eq!(a["assets"]["small_image"], "https://youssef1timoumi.github.io/reiners-music/badge/vinyl.png");
         assert_eq!(a["assets"]["small_text"], APP_NAME);
         // Renamed, it's named that way.
         let c = Card::new(&song(), &Prefs { app_name: "Tunes".into(), ..prefs });
@@ -675,7 +684,7 @@ mod tests {
     fn jam_button_only_in_a_room() {
         let prefs = Prefs { buttons: [Page::Jam, Page::None], ..Prefs::default() };
         assert!(Card::new(&song(), &prefs).buttons.is_empty());
-        let link = "https://grapedjuice.github.io/ytm-rs/jam/?c=ABC234";
+        let link = "https://youssef1timoumi.github.io/reiners-music/jam/?c=ABC234";
         let c = Card::new(&Presence { jam: Some(link.into()), ..song() }, &prefs);
         assert_eq!(c.buttons, vec![("Listen together", link.to_owned())]);
     }

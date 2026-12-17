@@ -1,0 +1,83 @@
+name: Upstream sync
+
+# Reiner's Music is based on ytm-rs (https://github.com/grapedjuice/ytm-rs, GPL-3.0). YouTube
+# changes often, and ytm-rs's fixes for it are worth having soon: once a day this checks
+# its main branch, and when there's something new, merges it into a branch and opens a
+# pull request here (or a hand-merge issue when the two touch the same lines). Nothing
+# lands on main until you merge it; once you do, the nightly build carries it to everyone.
+#
+# Pull requests opened with the workflow's token don't start other workflows: run Tests
+# on the branch from the Actions tab, or close and reopen the pull request.
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: https://github.com/grapedjuice/ytm-rs.git
+  UPSTREAM_BRANCH: main
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Look for upstream changes
+        id: look
+        run: |
+          git remote add upstream "$UPSTREAM"
+          git fetch --quiet upstream "$UPSTREAM_BRANCH"
+          new=$(git rev-list --count HEAD..upstream/"$UPSTREAM_BRANCH")
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+          echo "head=$(git rev-parse --short upstream/$UPSTREAM_BRANCH)" >> "$GITHUB_OUTPUT"
+          echo "$new upstream commit(s) not merged here"
+      - name: Merge them into a branch
+        if: steps.look.outputs.new != '0'
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ steps.look.outputs.head }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          branch="upstream-sync/$HEAD"
+          git log --oneline --no-merges HEAD..upstream/"$UPSTREAM_BRANCH" | head -100 > commits.txt
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "Already proposed in $branch"; exit 0
+          fi
+          git switch -c "$branch"
+          if git merge --no-edit --no-ff upstream/"$UPSTREAM_BRANCH" -m "Merge ytm-rs upstream ($HEAD)"; then
+            git push origin "$branch"
+            {
+              echo "ytm-rs's newest changes, merged cleanly. Review, run Tests on this branch, then merge: the nightly build ships them."
+              echo; echo '```'; cat commits.txt; echo '```'
+            } > body.md
+            gh pr create --base "${{ github.event.repository.default_branch }}" --head "$branch" \
+              --title "Upstream: ytm-rs changes up to $HEAD" --body-file body.md
+          else
+            git merge --abort
+            files=$(git diff --name-only HEAD...upstream/"$UPSTREAM_BRANCH" | head -50)
+            {
+              echo "ytm-rs has new changes ($HEAD) that touch lines changed here, so they need a hand merge:"
+              echo; echo '```sh'
+              echo "git remote add upstream $UPSTREAM  # once"
+              echo "git fetch upstream && git merge upstream/$UPSTREAM_BRANCH"
+              echo '```'
+              echo; echo "Commits:"; echo '```'; cat commits.txt; echo '```'
+              echo; echo "Files changed upstream:"; echo '```'; echo "$files"; echo '```'
+            } > body.md
+            title="Upstream: ytm-rs changes need a hand merge"
+            open=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number')
+            if [ -n "$open" ]; then gh issue edit "$open" --body-file body.md; else gh issue create --title "$title" --body-file body.md; fi
+          fi

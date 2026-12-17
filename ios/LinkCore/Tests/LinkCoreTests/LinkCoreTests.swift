@@ -5,23 +5,23 @@ import Testing
 let token = String(repeating: "ab", count: 32)
 
 @Test func aCodeIsRead() {
-    let link = PairLink("ytmrs://pair?host=192.168.1.2%2Cmy-pc.local&port=26541&token=\(token)")
+    let link = PairLink("reinersmusic://pair?host=192.168.1.2%2Cmy-pc.local&port=26541&token=\(token)")
     #expect(link?.hosts == ["192.168.1.2", "my-pc.local"])
     #expect(link?.port == 26541)
 }
 
 @Test(arguments: [
     "https://pair?host=192.168.1.2&port=1&token=\(token)",
-    "ytmrs://pair?host=8.8.8.8&port=1&token=\(token)",
-    "ytmrs://pair?host=evil.com&port=1&token=\(token)",
-    "ytmrs://pair?host=evil.com/.local&port=1&token=\(token)",
-    "ytmrs://pair?host=192.168.1.2&port=1&token=abc",
-    "ytmrs://pair?host=192.168.1.2&port=0&token=\(token)",
+    "reinersmusic://pair?host=8.8.8.8&port=1&token=\(token)",
+    "reinersmusic://pair?host=evil.com&port=1&token=\(token)",
+    "reinersmusic://pair?host=evil.com/.local&port=1&token=\(token)",
+    "reinersmusic://pair?host=192.168.1.2&port=1&token=abc",
+    "reinersmusic://pair?host=192.168.1.2&port=0&token=\(token)",
 ]) func anythingElseIsnt(_ text: String) {
     #expect(PairLink(text) == nil)
 }
 
-/// Against a running ytm-rs: set YTM_PAIR to its link.
+/// Against a running reiners-music: set YTM_PAIR to its link.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["YTM_PAIR"] != nil))
 func theRealServerAnswers() async throws {
     let link = try #require(PairLink(ProcessInfo.processInfo.environment["YTM_PAIR"]!))

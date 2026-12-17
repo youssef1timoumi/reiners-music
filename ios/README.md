@@ -1,6 +1,6 @@
-# ytm-rs on iPhone
+# reiners-music on iPhone
 
-A companion app for your own iPhone, linked to ytm-rs on your computer over Wi-Fi. It isn't on the App Store: you build it and install it yourself.
+A companion app for your own iPhone, linked to reiners-music on your computer over Wi-Fi. It isn't on the App Store: you build it and install it yourself.
 
 - **Control the computer:** play, pause, skip, seek, and its queue.
 - **Move the music** between the computer and the iPhone, from where it is.
@@ -8,7 +8,7 @@ A companion app for your own iPhone, linked to ytm-rs on your computer over Wi-F
 - **Downloads** play without the computer.
 - **Slowed + reverb**, on the iPhone itself.
 
-The computer does all of the talking to YouTube Music, so anything not on the phone yet needs the computer on, with ytm-rs open, on the same Wi-Fi.
+The computer does all of the talking to YouTube Music, so anything not on the phone yet needs the computer on, with reiners-music open, on the same Wi-Fi.
 
 ## Install it from Windows
 
@@ -29,7 +29,7 @@ You do these once. They need your own Apple account and your iPhone, with a cabl
 5. Plug in the iPhone and, in Ubuntu, build and install:
 
    ```sh
-   cd /mnt/c/path/to/ytm-rs/ios
+   cd /mnt/c/path/to/reiners-music/ios
    xtool dev
    ```
 
@@ -39,7 +39,7 @@ With a free Apple account the app stops opening after 7 days. Run `xtool dev` ag
 
 ## Link it
 
-1. In ytm-rs on the computer, open **Settings › Connections** and turn on **iPhone link**. If Windows asks, allow ytm-rs on the kind of network your Wi-Fi is set to (Private or Public).
+1. In reiners-music on the computer, open **Settings › Connections** and turn on **iPhone link**. If Windows asks, allow reiners-music on the kind of network your Wi-Fi is set to (Private or Public).
 2. Scan the code with the iPhone's Camera, open it in the app, and allow access to the local network.
 
 The code is a password: anyone on your Wi-Fi who has it can control playback. **New code** shuts out every phone linked before. The link isn't encrypted, so use it only on a network you trust.
@@ -52,4 +52,4 @@ The code is a password: anyone on your Wi-Fi who has it can control playback. **
 swift test
 ```
 
-Set `YTM_PAIR` to the link in the QR code to also test against a running ytm-rs. The computer's side is [`src/phone.rs`](../src/phone.rs), which lists the requests.
+Set `YTM_PAIR` to the link in the QR code to also test against a running reiners-music. The computer's side is [`src/phone.rs`](../src/phone.rs), which lists the requests.

@@ -10,14 +10,14 @@ public enum LinkError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .notFound: return "Can't reach your computer. Is ytm-rs open, with iPhone link on, on the same Wi-Fi?"
+        case .notFound: return "Can't reach your computer. Is Reiner's Music open, with iPhone link on, on the same Wi-Fi?"
         case .unlinked: return "Your computer has a new code. Scan it to link again."
         case .refused(let why): return why
         }
     }
 }
 
-/// Talks to ytm-rs on the computer.
+/// Talks to Reiner's Music on the computer.
 public actor PCClient {
     public nonisolated let link: PairLink
     /// Told to the computer, which offers this phone in its "Play on" while the app asks.

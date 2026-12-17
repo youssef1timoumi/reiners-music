@@ -3,21 +3,21 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDisplayName</key>
-    <string>ytm-rs</string>
+    <string>Reiner's Music</string>
     <key>UIBackgroundModes</key>
     <array>
         <string>audio</string>
     </array>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>To reach ytm-rs on your computer: control it and get songs from it.</string>
+    <string>To reach Reiner's Music on your computer: control it and get songs from it.</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
             <key>CFBundleURLName</key>
-            <string>com.ytmrs.phone.pair</string>
+            <string>reinersmusic.pair</string>
             <key>CFBundleURLSchemes</key>
             <array>
-                <string>ytmrs</string>
+                <string>reinersmusic</string>
             </array>
         </dict>
     </array>

@@ -114,7 +114,7 @@ struct LinkFirst: View {
         ContentUnavailableView {
             Label("Link your computer", systemImage: "qrcode.viewfinder")
         } description: {
-            Text("In ytm-rs on your computer, open Settings › Connections, turn on iPhone link, and scan the code with the Camera app.")
+            Text("In Reiner's Music on your computer, open Settings › Connections, turn on iPhone link, and scan the code with the Camera app.")
         }
     }
 }
@@ -281,7 +281,7 @@ struct LibraryView: View {
         if onPC == nil {
             ProgressView().frame(maxWidth: .infinity)
         } else if lists.isEmpty {
-            Text(text.isEmpty ? "Playlists and albums you download in ytm-rs on your computer show here, ready to download on this iPhone too." : "None match.")
+            Text(text.isEmpty ? "Playlists and albums you download in Reiner's Music on your computer show here, ready to download on this iPhone too." : "None match.")
                 .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity)
         } else {
             LazyVGrid(columns: columns, spacing: 18) {
@@ -707,13 +707,13 @@ struct ComputerView: View {
                         DeviceCard(output: .phone, name: "This iPhone", icon: "iphone", note: "Plays on this phone, with or without Wi-Fi")
                             .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                             .listRowBackground(Color.clear)
-                        DeviceCard(output: .computer, name: model.computerName, icon: "desktopcomputer", note: "ytm-rs on your computer")
+                        DeviceCard(output: .computer, name: model.computerName, icon: "desktopcomputer", note: "Reiner's Music on your computer")
                             .disabled(!model.connected)
                             .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                             .listRowBackground(Color.clear)
                     }
                     Section {
-                        Text("Away from home? Install Tailscale on this iPhone and your computer and sign in to both with the same account. Then turn iPhone link off and on in ytm-rs and scan the new code: it then works over mobile data too.")
+                        Text("Away from home? Install Tailscale on this iPhone and your computer and sign in to both with the same account. Then turn iPhone link off and on in Reiner's Music and scan the new code: it then works over mobile data too.")
                             .font(.footnote).foregroundStyle(.secondary)
                     } header: {
                         Text("From anywhere")
@@ -725,7 +725,7 @@ struct ComputerView: View {
                 .confirmationDialog("Unlink \(model.computerName)?", isPresented: $unlinking, titleVisibility: .visible) {
                     Button("Unlink", role: .destructive) { model.unlink() }
                 } message: {
-                    Text("Your downloads stay. To link again, scan the code in ytm-rs.")
+                    Text("Your downloads stay. To link again, scan the code in Reiner's Music.")
                 }
             }
         }

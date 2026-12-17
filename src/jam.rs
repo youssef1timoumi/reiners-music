@@ -22,8 +22,14 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::model::Track;
 
-/// The relay. `YTM_JAM_SERVER` overrides it (e.g. `ws://127.0.0.1:8787` for `wrangler dev`).
-const SERVER: &str = "wss://ytm-rs-jam.grapedjuice.workers.dev";
+/// The relay (`server/`, deployed to your own Cloudflare account), given at build time in
+/// `REINERS_JAM_SERVER` (e.g. `wss://reiners-music-jam.<you>.workers.dev`). `YTM_JAM_SERVER`
+/// overrides it at run time (e.g. `ws://127.0.0.1:8787` for `wrangler dev`). With neither,
+/// a jam can't start, and says so.
+const SERVER: &str = match option_env!("REINERS_JAM_SERVER") {
+    Some(s) => s,
+    None => "",
+};
 
 /// Room codes: no 0/O, 1/I/L, so they survive being read out loud.
 pub const ALPHABET: &str = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -31,7 +37,7 @@ pub const CODE_LEN: usize = 6;
 
 /// Link that opens the app (through the website) and joins the room.
 pub fn share_link(code: &str) -> String {
-    format!("https://grapedjuice.github.io/ytm-rs/jam/?c={code}")
+    format!("https://youssef1timoumi.github.io/reiners-music/jam/?c={code}")
 }
 
 /// A fresh random room code.
@@ -409,6 +415,9 @@ impl Conn {
 
     async fn session(&mut self, out: &mut mpsc::UnboundedReceiver<Out>) -> End {
         let base = std::env::var("YTM_JAM_SERVER").unwrap_or_else(|_| SERVER.to_owned());
+        if base.trim().is_empty() {
+            return End::Refused(crate::tr!("jam-no-server").to_owned());
+        }
         let create = if self.create { "1" } else { "0" };
         let url = url::Url::parse_with_params(&format!("{}/jam/{}", base.trim_end_matches('/'), self.code), [("create", create), ("name", &self.name), ("v", "1")]);
         // Through the proxy setting, like everything else.

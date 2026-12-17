@@ -9,13 +9,16 @@
 
 use std::path::Path;
 
-const SERVICE: &str = "ytm-rs";
+const SERVICE: &str = "reiners-music";
+/// ytm-rs's, which Reiner's Music is based on: a sign-in saved there is read once when
+/// there's none here, and saved here (see `carry`). ytm-rs's own stays as it was.
+const OLD_SERVICE: &str = crate::carry::OLD_NAME;
 
 /// The credential names for `name`, scoped to the data folder when it isn't the
 /// default one (`YTM_DATA_DIR` dev profiles, tests), so those never share or touch
 /// the real sign-ins.
 fn key(name: &str, data_dir: &Path) -> String {
-    let default = directories::ProjectDirs::from("", "", "ytm-rs").map(|d| d.data_dir().to_path_buf());
+    let default = directories::ProjectDirs::from("", "", "reiners-music").map(|d| d.data_dir().to_path_buf());
     if default.as_deref() == Some(data_dir) {
         name.to_owned()
     } else {
@@ -46,15 +49,36 @@ mod store {
     }
 
     fn entry(key: &str, part: usize) -> keyring::Result<keyring::Entry> {
+        entry_in(super::SERVICE, key, part)
+    }
+
+    fn entry_in(service: &str, key: &str, part: usize) -> keyring::Result<keyring::Entry> {
         let user = if part == 0 { key.to_owned() } else { format!("{key} #{}", part + 1) };
-        keyring::Entry::new(super::SERVICE, &user)
+        keyring::Entry::new(service, &user)
     }
 
     pub fn get(key: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        if let Some(s) = get_in(super::SERVICE, key)? {
+            return Ok(Some(s));
+        }
+        // Not saved here yet: ytm-rs's, brought over (tests leave it alone).
+        if cfg!(test) {
+            return Ok(None);
+        }
+        let old = get_in(super::OLD_SERVICE, key).unwrap_or(None);
+        if let Some(s) = &old
+            && let Err(e) = set(key, s)
+        {
+            log::warn!("couldn't keep the sign-in brought over from ytm-rs: {e:#}");
+        }
+        Ok(old)
+    }
+
+    fn get_in(service: &str, key: &str) -> anyhow::Result<Option<Vec<u8>>> {
         let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = Vec::new();
         for part in 0.. {
-            match entry(key, part)?.get_secret() {
+            match entry_in(service, key, part)?.get_secret() {
                 Ok(bytes) => {
                     let full = bytes.len() == CHUNK;
                     out.extend(bytes);
@@ -265,7 +289,7 @@ pub fn delete(name: &str, data_dir: &Path) {
 mod tests {
     #[test]
     fn round_trip_across_chunks() {
-        let key = &format!("ytm-rs vault test {}", std::process::id());
+        let key = &format!("reiners-music vault test {}", std::process::id());
         for len in [0, 10, 2560, 2561, 6000, 100] {
             let secret: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
             super::store::set(key, &secret).unwrap();
@@ -286,7 +310,7 @@ mod stress {
             .map(|t| {
                 std::thread::spawn(move || {
                     for round in 0..15 {
-                        let key = format!("ytm-rs stress {pid} {t}");
+                        let key = format!("reiners-music stress {pid} {t}");
                         super::store::set(&key, &vec![7u8; 6000]).unwrap();
                         super::store::set(&key, &[7u8; 100]).unwrap();
                         assert_eq!(super::store::get(&key).unwrap().unwrap().len(), 100, "round {round}");
@@ -308,7 +332,7 @@ mod stress {
 mod unix_tests {
     #[test]
     fn round_trip_in_keyring_or_file() {
-        let dir = std::env::temp_dir().join(format!("ytm-rs-vault-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("reiners-music-vault-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for len in [0, 10, 2560, 2561, 6000, 100] {
             let secret: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
@@ -337,7 +361,7 @@ mod unix_tests {
     fn a_file_secret_is_replaced_whole() {
         use std::io::Read;
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("ytm-rs-vault-file-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("reiners-music-vault-file-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         super::file::set("test", &dir, b"old session").unwrap();
         let file = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
@@ -363,7 +387,7 @@ mod unix_tests {
             eprintln!("YTM_TEST_KEYRING not set: skipped");
             return;
         }
-        let dir = std::env::temp_dir().join(format!("ytm-rs-vault-refused-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("reiners-music-vault-refused-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let key = &super::key("test", &dir);
         if super::store::set(key, b"old session").is_err() {
@@ -391,7 +415,7 @@ mod unix_tests {
             eprintln!("YTM_TEST_KEYRING not set: skipped");
             return;
         }
-        let key = &format!("ytm-rs vault parts test {}", std::process::id());
+        let key = &format!("reiners-music vault parts test {}", std::process::id());
         let old: Vec<u8> = (0..2660).map(|i| (i % 251) as u8).collect();
         let (first, second) = old.split_at(2560);
         let part = |i| super::store::tests_entry(key, i);

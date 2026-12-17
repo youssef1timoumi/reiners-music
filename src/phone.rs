@@ -326,7 +326,7 @@ fn load_token(file: &Path) -> Option<String> {
 fn pair_link(hosts: &[String], token: &str) -> String {
     let mut q = url::form_urlencoded::Serializer::new(String::new());
     q.append_pair("host", &hosts.join(",")).append_pair("port", &PORT.to_string()).append_pair("token", token);
-    format!("ytmrs://pair?{}", q.finish())
+    format!("reinersmusic://pair?{}", q.finish())
 }
 
 /// Where this computer may be reached: its home network addresses, the likeliest first,
@@ -806,7 +806,7 @@ mod tests {
 
     #[test]
     fn the_link_carries_every_address() {
-        assert_eq!(pair_link(&["192.168.1.2".into(), "pc.local".into()], "ab"), format!("ytmrs://pair?host=192.168.1.2%2Cpc.local&port={PORT}&token=ab"));
+        assert_eq!(pair_link(&["192.168.1.2".into(), "pc.local".into()], "ab"), format!("reinersmusic://pair?host=192.168.1.2%2Cpc.local&port={PORT}&token=ab"));
     }
 
     #[tokio::test]

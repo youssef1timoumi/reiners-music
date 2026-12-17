@@ -196,7 +196,7 @@ pub enum ShelfKind {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Shelf {
     pub title: String,
-    /// Small line above the title ("GRAPE JUICE" on Listen again).
+    /// Small line above the title ("LISTEN AGAIN" on the home page).
     pub strapline: Option<String>,
     pub strap_thumb: Option<String>,
     /// Listen again: its thumbnail is the account's own channel. Told by that, not the

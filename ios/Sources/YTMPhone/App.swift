@@ -36,7 +36,7 @@ struct RootView: View {
             Button("Link") { model.accept(link) }
             Button("Cancel", role: .cancel) {}
         } message: { link in
-            Text("Only link if you just scanned this code from ytm-rs on your own computer (\(link.hosts.first ?? "")).")
+            Text("Only link if you just scanned this code from Reiner's Music on your own computer (\(link.hosts.first ?? "")).")
         }
         .problems(model, shown: !showPlayer)
     }

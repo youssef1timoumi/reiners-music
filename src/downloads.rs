@@ -100,12 +100,14 @@ impl State {
 static STATE: LazyLock<RwLock<State>> =
     LazyLock::new(|| RwLock::new(State { index: HashMap::new(), file: PathBuf::new(), folder: default_folder(), per_list: false, file_lyrics: FileLyrics::Synced, format: FileFormat::Aac, opus_only: false, gone: HashSet::new(), saved: Vec::new(), by_video: HashMap::new() }));
 
-/// Music\ytm-rs.
+/// Music\Reiner's Music; or Music\ytm-rs, moving in from ytm-rs with songs there, so
+/// they stay in one folder.
 pub fn default_folder() -> PathBuf {
     let base = directories::UserDirs::new()
         .and_then(|u| u.audio_dir().map(Path::to_path_buf).or_else(|| Some(u.home_dir().join("Music"))))
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("ytm-rs")
+    let (new, old) = (base.join("Reiner's Music"), base.join(crate::carry::OLD_NAME));
+    if !new.exists() && old.is_dir() { old } else { new }
 }
 
 /// What a downloaded file's lyrics tag holds.
@@ -1361,7 +1363,7 @@ mod tests {
 
     #[test]
     fn each_list_gets_a_folder_of_its_own() {
-        let root = std::env::temp_dir().join(format!("ytm-rs-list-dir-test-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("reiners-music-list-dir-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let list = |id: &str, name: &str| ListFolder { id: id.into(), name: name.into() };
@@ -1427,7 +1429,7 @@ mod tests {
     /// Downloads takes on, in a folder of its own.
     #[test]
     fn saved_files_are_linked_listed_and_playable() {
-        let dir = std::env::temp_dir().join(format!("ytm-rs-downloads-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("reiners-music-downloads-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         init(&dir, &dir.join("music").display().to_string(), false, FileLyrics::Synced, FileFormat::Aac, false);
@@ -1572,7 +1574,7 @@ mod tests {
 
     #[test]
     fn opus_files_are_tagged_and_retagged_leaving_the_audio_as_it_is() {
-        let dir = std::env::temp_dir().join(format!("ytm-rs-opus-tags-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("reiners-music-opus-tags-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("song.opus");
@@ -1610,7 +1612,7 @@ mod tests {
     #[test]
     fn fragmented_downloads_are_laid_out_plain_keeping_their_date() {
         use crate::m4a::tests::{fragmented, samples};
-        let dir = std::env::temp_dir().join(format!("ytm-rs-unfragment-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("reiners-music-unfragment-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (old, other) = (dir.join("old.m4a"), dir.join("other.webm"));

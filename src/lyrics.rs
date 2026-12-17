@@ -28,7 +28,14 @@ const API: &str = "https://lyrics.api.dacubeking.com/";
 /// The maintainer's caching proxy in front of `API`, asked first for the Better Lyrics
 /// stream. `YTM_LYRICS_SERVER` overrides it (e.g. `http://127.0.0.1:8787/` for `wrangler
 /// dev`); empty or `off` skips it, so `API` is used only with `YTM_LYRICS_DIRECT`.
-const LYRICS_PROXY: &str = "https://ytm-rs-lyrics.grapedjuice.workers.dev/";
+///
+/// Built in from `REINERS_LYRICS_SERVER` at build time: `lyrics-server/`, deployed to your own
+/// Cloudflare account. Without it, Better Lyrics' sources are skipped (unless
+/// `YTM_LYRICS_DIRECT`) and the rest still are asked.
+const LYRICS_PROXY: &str = match option_env!("REINERS_LYRICS_SERVER") {
+    Some(s) => s,
+    None => "",
+};
 const UNISON_API: &str = "https://unison.betterlyrics.org/lyrics";
 const LRCLIB_SEARCH: &str = "https://lrclib.net/api/search";
 const NETEASE: &str = "https://music.163.com";
@@ -709,7 +716,7 @@ impl Client {
             .get(LRCLIB_SEARCH)
             .query(&[("track_name", title), ("artist_name", artist)])
             // LRCLib asks clients to say who they are.
-            .header(reqwest::header::USER_AGENT, concat!("ytm-rs/", env!("CARGO_PKG_VERSION"), " (https://github.com/grapedjuice/ytm-rs)"))
+            .header(reqwest::header::USER_AGENT, concat!("reiners-music/", env!("CARGO_PKG_VERSION"), " (https://github.com/youssef1timoumi/reiners-music)"))
             .timeout(Duration::from_secs(10))
             .send()
             .await?
@@ -759,7 +766,7 @@ impl Client {
     }
 }
 
-const USER_AGENT: &str = concat!("ytm-rs/", env!("CARGO_PKG_VERSION"), " (+https://github.com/grapedjuice/ytm-rs)");
+const USER_AGENT: &str = concat!("reiners-music/", env!("CARGO_PKG_VERSION"), " (+https://github.com/youssef1timoumi/reiners-music)");
 
 /// The stream request's form, without its token.
 fn stream_form<'a>(q: &Query) -> Vec<(&'a str, String)> {
@@ -802,6 +809,7 @@ fn proxy_retry(direct: bool) -> Duration {
 /// built-in one when unset, none when empty or `off`.
 fn lyrics_proxy(var: Option<&str>) -> Option<String> {
     let url = match var.map(str::trim) {
+        None if LYRICS_PROXY.trim().is_empty() => return None,
         None => LYRICS_PROXY,
         Some(v) if v.is_empty() || v.eq_ignore_ascii_case("off") => return None,
         Some(v) => v,
@@ -2375,7 +2383,8 @@ mod tests {
 
     #[test]
     fn the_lyrics_proxy_comes_from_the_environment() {
-        assert_eq!(lyrics_proxy(None).as_deref(), Some(LYRICS_PROXY));
+        let built_in = (!LYRICS_PROXY.is_empty()).then(|| if LYRICS_PROXY.ends_with('/') { LYRICS_PROXY.to_owned() } else { format!("{LYRICS_PROXY}/") });
+        assert_eq!(lyrics_proxy(None), built_in);
         assert_eq!(lyrics_proxy(Some("http://127.0.0.1:8787")).as_deref(), Some("http://127.0.0.1:8787/"));
         assert_eq!(lyrics_proxy(Some(" http://127.0.0.1:8787/ ")).as_deref(), Some("http://127.0.0.1:8787/"));
         for off in ["", "  ", "off", "OFF", " Off "] {
@@ -2385,7 +2394,7 @@ mod tests {
 
     #[test]
     fn the_api_is_asked_directly_only_when_switched_on() {
-        let built_in = Some(LYRICS_PROXY.to_owned());
+        let built_in = lyrics_proxy(None);
         assert_eq!(lyrics_route(None, None), LyricsRoute { proxy: built_in.clone(), direct: false });
         for on in ["1", "true", "TRUE", "on", " On "] {
             assert_eq!(lyrics_route(None, Some(on)), LyricsRoute { proxy: built_in.clone(), direct: true }, "{on:?}");

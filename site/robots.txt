@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://grapedjuice.github.io/ytm-rs/sitemap.xml
+Sitemap: https://youssef1timoumi.github.io/reiners-music/sitemap.xml

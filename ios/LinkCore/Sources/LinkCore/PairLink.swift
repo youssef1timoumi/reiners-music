@@ -1,6 +1,6 @@
 import Foundation
 
-/// What the QR code on the computer says: `ytmrs://pair?host=a,b&port=…&token=…`.
+/// What the QR code on the computer says: `reinersmusic://pair?host=a,b&port=…&token=…`.
 public struct PairLink: Codable, Equatable, Sendable {
     public var hosts: [String]
     public var port: Int
@@ -9,7 +9,7 @@ public struct PairLink: Codable, Equatable, Sendable {
     /// Nil for anything but a code for a computer on the home network: a web page can
     /// open such a link too, and mustn't point the app at a server of its own.
     public init?(_ text: String) {
-        guard let parts = URLComponents(string: text), parts.scheme == "ytmrs", parts.host == "pair" else { return nil }
+        guard let parts = URLComponents(string: text), parts.scheme == "reinersmusic", parts.host == "pair" else { return nil }
         func value(_ name: String) -> String? { parts.queryItems?.first { $0.name == name }?.value }
         let hosts = (value("host") ?? "").split(separator: ",").map(String.init).filter(Self.isLocal)
         guard !hosts.isEmpty,

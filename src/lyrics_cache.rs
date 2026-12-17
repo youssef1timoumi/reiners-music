@@ -190,7 +190,7 @@ mod tests {
     const NONE: u64 = 100;
 
     fn cache(name: &str) -> DiskCache {
-        let dir = std::env::temp_dir().join(format!("ytm-rs-lyrics-cache-test-{name}"));
+        let dir = std::env::temp_dir().join(format!("reiners-music-lyrics-cache-test-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         DiskCache::new(dir, FOUND, NONE)
     }

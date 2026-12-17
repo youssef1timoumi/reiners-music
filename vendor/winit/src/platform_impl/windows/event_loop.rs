@@ -913,11 +913,11 @@ static THREAD_EVENT_TARGET_WINDOW_CLASS: Lazy<Vec<u16>> =
 /// broadcasts this message to all top-level windows <https://docs.microsoft.com/en-us/windows/win32/shell/taskbar#taskbar-creation-notification>
 pub(crate) static TASKBAR_CREATED: LazyMessageId = LazyMessageId::new("TaskbarCreated\0");
 
-// ytm-rs: how far a maximized window stays off an edge that holds an auto-hide taskbar,
+// reiners-music: how far a maximized window stays off an edge that holds an auto-hide taskbar,
 // in physical pixels. The cursor reaches the taskbar's strip there and it slides up.
 const AUTOHIDE_TASKBAR_GAP: i32 = 2;
 
-// ytm-rs: pulls each edge of `rect` that meets an auto-hide taskbar on `monitor` back
+// reiners-music: pulls each edge of `rect` that meets an auto-hide taskbar on `monitor` back
 // by `AUTOHIDE_TASKBAR_GAP`. A docked taskbar already sits outside the work area.
 fn leave_room_for_autohide_taskbars(rect: &mut RECT, monitor: RECT) {
     let autohide_on = |edge: u32| {
@@ -943,12 +943,12 @@ fn leave_room_for_autohide_taskbars(rect: &mut RECT, monitor: RECT) {
     }
 }
 
-// ytm-rs: true while inside Windows' modal size/move loop (WM_ENTERSIZEMOVE..WM_EXITSIZEMOVE).
+// reiners-music: true while inside Windows' modal size/move loop (WM_ENTERSIZEMOVE..WM_EXITSIZEMOVE).
 // Assumes one winit window per process. Suppresses raw mouse motion events that would
 // otherwise ask egui/eframe to repaint on every mouse poll during a move or resize.
 static IN_SIZE_MOVE: AtomicBool = AtomicBool::new(false);
 
-// ytm-rs: Win32 timer ID driving periodic ~30 fps repaints while inside the modal size/move
+// reiners-music: Win32 timer ID driving periodic ~30 fps repaints while inside the modal size/move
 // loop when the app has animations/video pending, so picture-in-picture video, lyrics and
 // the progress bar don't freeze during a drag.
 const MOVE_PAINT_TIMER_ID: usize = 0x7974_6D31;
@@ -1224,7 +1224,7 @@ unsafe fn public_window_callback_inner(
                 let monitor = unsafe { MonitorFromRect(&params.rgrc[0], MONITOR_DEFAULTTONULL) };
                 if let Ok(monitor_info) = monitor::get_monitor_info(monitor) {
                     params.rgrc[0] = monitor_info.monitorInfo.rcWork;
-                    // ytm-rs: an auto-hide taskbar leaves the work area the whole monitor.
+                    // reiners-music: an auto-hide taskbar leaves the work area the whole monitor.
                     // A window that covers it reads to Windows as full screen, and the
                     // taskbar no longer slides up when the cursor reaches its edge.
                     leave_room_for_autohide_taskbars(
@@ -1255,7 +1255,7 @@ unsafe fn public_window_callback_inner(
             {
                 let mut state = userdata.window_state_lock();
                 state.set_window_flags_in_place(|f| f.insert(WindowFlags::MARKER_IN_SIZE_MOVE));
-                // ytm-rs: while dragging to move (not resize), defer `Moved` and throttle
+                // reiners-music: while dragging to move (not resize), defer `Moved` and throttle
                 // `WM_PAINT` to ~30 fps so GPU swaps don't throttle DWM's modal move loop
                 // while video, lyrics and the progress bar keep updating.
                 state.size_move.enter();
@@ -1559,7 +1559,7 @@ unsafe fn public_window_callback_inner(
             {
                 let mut w = userdata.window_state_lock();
                 let in_size_move = w.window_flags().contains(WindowFlags::MARKER_IN_SIZE_MOVE);
-                // ytm-rs: relies on eframe painting synchronously inside `WindowEvent::Resized`
+                // reiners-music: relies on eframe painting synchronously inside `WindowEvent::Resized`
                 // (`eframe::native::run::WinitAppWrapper::handle_event_result` on `EventResult::RepaintNow`
                 // on Windows). Skip the immediate duplicate `WM_PAINT` that Windows
                 // (`CS_HREDRAW | CS_VREDRAW`) and eframe's repaint queue emit for the same size;

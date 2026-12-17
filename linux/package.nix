@@ -33,7 +33,7 @@ let
   inherit (stdenv.hostPlatform) isx86_64;
 in
 rustPlatform.buildRustPackage {
-  pname = "ytm-rs";
+  pname = "reiners-music";
   inherit version;
   src = ./..;
   cargoLock.lockFile = ../Cargo.lock;
@@ -96,16 +96,16 @@ rustPlatform.buildRustPackage {
   env.OPENSSL_NO_VENDOR = "1";
 
   postInstall = ''
-    install -Dm644 linux/ytm-rs.desktop $out/share/applications/ytm-rs.desktop
-    install -Dm644 assets/icon/icon.png $out/share/icons/hicolor/256x256/apps/ytm-rs.png
-    install -Dm644 LICENSE $out/share/licenses/ytm-rs/LICENSE
+    install -Dm644 linux/reiners-music.desktop $out/share/applications/reiners-music.desktop
+    install -Dm644 assets/icon/icon.png $out/share/icons/hicolor/256x256/apps/reiners-music.png
+    install -Dm644 LICENSE $out/share/licenses/reiners-music/LICENSE
   '';
 
   meta = {
     description = "Native YouTube Music client";
-    homepage = "https://github.com/grapedjuice/ytm-rs";
+    homepage = "https://github.com/youssef1timoumi/reiners-music";
     license = lib.licenses.gpl3Only;
-    mainProgram = "ytm-rs";
+    mainProgram = "reiners-music";
     platforms = lib.platforms.linux;
   };
 }

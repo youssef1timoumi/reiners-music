@@ -268,7 +268,7 @@ struct DevicesView: View {
                                note: "Plays on this phone, with or without Wi-Fi")
                     if model.link != nil {
                         DeviceCard(output: .computer, name: model.computerName, icon: "desktopcomputer",
-                                   note: model.connected ? "ytm-rs on your computer" : "Not reachable: is ytm-rs open, on the same network?")
+                                   note: model.connected ? "Reiner's Music on your computer" : "Not reachable: is Reiner's Music open, on the same network?")
                             .disabled(!model.connected)
                     } else {
                         NavigationLink { LinkFirst() } label: {
@@ -277,7 +277,7 @@ struct DevicesView: View {
                                 .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.white.opacity(0.06)))
                         }
                     }
-                    Text("What plays carries on from where it is. In ytm-rs on your computer, Play on lists this iPhone too while the app is open.")
+                    Text("What plays carries on from where it is. In Reiner's Music on your computer, Play on lists this iPhone too while the app is open.")
                         .font(.footnote).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 4)

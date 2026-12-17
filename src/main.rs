@@ -50,6 +50,7 @@ mod node;
 mod notify;
 mod open;
 mod opus;
+mod carry;
 mod phone;
 mod preset;
 mod recognize;
@@ -149,8 +150,8 @@ fn main() -> eframe::Result {
     let background = std::env::var_os("YTM_BACKGROUND").is_some();
     ui::init_titlebar(&data_dir());
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("YT Music")
-        .with_app_id("ytm-rs")
+        .with_title("Reiner's Music")
+        .with_app_id("reiners-music")
         .with_inner_size(DEFAULT_SIZE)
         .with_min_inner_size(MIN_SIZE)
         // Windows, and Linux where the desktop draws none: the app draws its own title
@@ -203,7 +204,7 @@ fn main() -> eframe::Result {
     // `swap_buffers` an hour in) isn't one at start-up and shouldn't switch renderers.
     let started = std::cell::Cell::new(false);
     let run = eframe::run_native(
-        "ytm-rs",
+        "reiners-music",
         options,
         Box::new(|cc| {
             started.set(true);
@@ -238,7 +239,7 @@ fn main() -> eframe::Result {
             theme::follow_system_scheme(wake);
             // Whether song notifications can show here (Windows: a Start menu entry).
             notify::look_up();
-            // Keep `ytm-rs:` links pointing at this copy; dev builds leave it alone
+            // Keep `reiners-music:` links pointing at this copy; dev builds leave it alone
             // (even with YTM_UPDATE_FORCE).
             if update::installed() && !cfg!(debug_assertions) {
                 deeplink::register_protocol();
@@ -387,8 +388,8 @@ fn hwnd(_: &eframe::CreationContext) -> Option<*mut std::ffi::c_void> {
 /// next to the settings (overwritten each launch).
 fn init_logging() {
     let mut builder = env_logger::Builder::from_env(
-        // A test build can be made more talkative: YTM_DEFAULT_LOG=warn,ytm_rs=debug cargo build.
-        env_logger::Env::default().default_filter_or(option_env!("YTM_DEFAULT_LOG").unwrap_or("warn,ytm_rs=info")),
+        // A test build can be made more talkative: YTM_DEFAULT_LOG=warn,reiners_music=debug cargo build.
+        env_logger::Env::default().default_filter_or(option_env!("YTM_DEFAULT_LOG").unwrap_or("warn,reiners_music=info")),
     );
     // Dev hook: YTM_LOG=<path> logs there (test runs beside a running copy).
     if let Some(path) = std::env::var_os("YTM_LOG") {
@@ -399,8 +400,8 @@ fn init_logging() {
         let dir = data_dir();
         let _ = std::fs::create_dir_all(&dir);
         // The last run's log too: reopening the app after a problem would otherwise wipe it.
-        let _ = std::fs::rename(dir.join("ytm-rs.log"), dir.join("ytm-rs.prev.log"));
-        if let Ok(file) = std::fs::File::create(dir.join("ytm-rs.log")) {
+        let _ = std::fs::rename(dir.join("reiners-music.log"), dir.join("reiners-music.prev.log"));
+        if let Ok(file) = std::fs::File::create(dir.join("reiners-music.log")) {
             builder.target(env_logger::Target::Pipe(Box::new(file)));
         }
     }
@@ -569,7 +570,15 @@ pub fn data_dir() -> std::path::PathBuf {
     if let Some(dir) = update::portable_dir() {
         return dir.join("data");
     }
-    directories::ProjectDirs::from("", "", "ytm-rs").expect("no home directory").data_dir().to_path_buf()
+    let dir = directories::ProjectDirs::from("", "", "reiners-music").expect("no home directory").data_dir().to_path_buf();
+    // Once, before anything reads it: ytm-rs's settings, when moving in from it.
+    static MOVED_IN: std::sync::Once = std::sync::Once::new();
+    MOVED_IN.call_once(|| {
+        if let Some(old) = directories::ProjectDirs::from("", "", carry::OLD_NAME) {
+            carry::import(old.data_dir(), &dir);
+        }
+    });
+    dir
 }
 
 #[cfg(test)]

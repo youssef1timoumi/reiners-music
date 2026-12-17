@@ -55,7 +55,7 @@ final class AppModel: ObservableObject {
         if let link = PairLink(url.absoluteString) {
             offered = link
         } else {
-            error = "That code isn't from ytm-rs on your network."
+            error = "That code isn't from Reiner's Music on your network."
         }
     }
 
@@ -405,7 +405,7 @@ final class AppModel: ObservableObject {
     /// Downloads looked over and set right: see `SongStore.resync`.
     func resync() async {
         guard let computer, connected else {
-            error = "Resync needs your computer: open ytm-rs on it, on the same Wi-Fi or Tailscale."
+            error = "Resync needs your computer: open Reiner's Music on it, on the same Wi-Fi or Tailscale."
             return
         }
         await store.resync(from: computer) { [weak self] song, problem in
