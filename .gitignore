@@ -12,3 +12,7 @@ server/node_modules/
 target-bisect/
 result
 /.wrangler/
+
+# A server build and its settings stay out of the repository.
+/deploy/reiners-music
+/deploy/.env

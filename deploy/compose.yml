@@ -1,0 +1,26 @@
+# Reiner's Music server. Settings go in .env beside this file (see .env.example):
+#   docker compose up -d
+#   docker compose run --rm reiners-music add-key <name>
+services:
+  reiners-music:
+    image: reiners-music-server:latest
+    container_name: reiners-music
+    restart: unless-stopped
+    # The host's network, so it can listen on the host's Tailscale address and see who
+    # connects; it answers private and Tailscale addresses only, whatever it listens on.
+    network_mode: host
+    env_file: .env
+    volumes:
+      - data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+volumes:
+  data:
