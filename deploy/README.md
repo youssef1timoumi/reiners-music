@@ -52,6 +52,32 @@ It's meant for you and a few people you trust, each with a key of their own.
 5. On their iPhone: Tailscale installed and signed in to your network (share the machine
    with them from the Tailscale admin page), then scan the QR code with the Camera.
 
+## When YouTube asks the server if it's a bot
+
+Signed out, YouTube often stops songs at a server's address with "Sign in to confirm
+you're not a bot" (search, playlists and lyrics still work). A **spare** Google account's
+sign-in gets past it. Don't use your own account: YouTube may flag the one a server uses.
+
+1. On your computer, run Reiner's Music in a profile of its own, so your usual sign-in
+   stays as it is (close the app first). In PowerShell:
+
+   ```powershell
+   $env:YTM_DATA_DIR = "$env:USERPROFILE\reiners-music-spare"; & "path\to\reiners-music.exe"
+   ```
+
+   Sign in there with the spare account, check a song plays, and close the app.
+
+2. Move the sign-in to the server. It's moved, not copied: the computer's profile forgets it,
+   because one sign-in used in two places is what Google signs out as stolen.
+
+   ```powershell
+   $env:YTM_DATA_DIR = "$env:USERPROFILE\reiners-music-spare"
+   & "path\to\reiners-music.exe" --serve export-session | ssh your-server "cd /opt/reiners-music && docker compose run --rm -T reiners-music import-session && docker compose restart"
+   ```
+
+Don't open that profile again afterwards. To undo, run `docker compose down`, remove the
+`data` volume's `google_session*.secret` file, and start it again.
+
 ## Updating
 
 Build the new binary and image as in step 1, then `docker compose up -d --force-recreate`.

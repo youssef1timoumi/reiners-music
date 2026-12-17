@@ -13,7 +13,15 @@
 //! reiners-music --serve add-key <name>      a key for someone, with its link and QR code
 //! reiners-music --serve revoke-key <name>   take it away
 //! reiners-music --serve list-keys           who has one
+//! reiners-music --serve export-session      (on a computer) a sign-in, moved out to stdout
+//! reiners-music --serve import-session      (on the server) that sign-in, from stdin
 //! ```
+//!
+//! Signed out, YouTube may stop songs on a server's address with a bot check. A spare
+//! Google account's sign-in gets past it: sign in to it in Reiner's Music on a computer,
+//! in a profile of its own (`YTM_DATA_DIR`), then move it over with `export-session |
+//! import-session`. It's *moved*: the computer forgets it, as two places using one sign-in
+//! is what Google signs out as stolen.
 //!
 //! The data folder is `YTM_DATA_DIR` (in the Docker image, /data), else the usual one.
 
@@ -42,7 +50,9 @@ pub fn main(args: &[String]) -> anyhow::Result<()> {
             list_keys(&keys);
             Ok(())
         }
-        Some(other) => bail!("unknown: {other} (run, add-key, revoke-key or list-keys)"),
+        Some("export-session") => export_session(&dir),
+        Some("import-session") => import_session(&dir, std::io::stdin()),
+        Some(other) => bail!("unknown: {other} (run, add-key, revoke-key, list-keys, export-session or import-session)"),
     }
 }
 
@@ -106,6 +116,25 @@ fn add_key(file: &Path, name: &str) -> anyhow::Result<()> {
     if hosts.is_empty() {
         println!("\nNo private or Tailscale address found here: set REINERS_PUBLIC_HOST to the server's Tailscale address.");
     }
+    Ok(())
+}
+
+/// Prints this profile's sign-in, and forgets it here (without signing it out at Google).
+fn export_session(dir: &Path) -> anyhow::Result<()> {
+    let session = crate::webmusic::Session::load(dir).context("not signed in, in this profile (YTM_DATA_DIR)")?;
+    println!("{}", serde_json::to_string(&session)?);
+    crate::webmusic::Session::forget_here(dir);
+    eprintln!("Moved out: this profile no longer has the sign-in. Treat what was printed as a password.");
+    Ok(())
+}
+
+/// Keeps the sign-in `export-session` printed, read from `input`.
+fn import_session(dir: &Path, input: impl std::io::Read) -> anyhow::Result<()> {
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::Read::take(input, 64 * 1024), &mut text)?;
+    let session: crate::webmusic::Session = serde_json::from_str(text.trim()).context("that isn't what export-session prints")?;
+    anyhow::ensure!(session.save(dir), "couldn't save the sign-in in {}", dir.display());
+    println!("Signed in. Restart the server for it to count: docker compose restart");
     Ok(())
 }
 
@@ -214,6 +243,23 @@ mod tests {
         add_key(&file, "friend").unwrap();
         assert!(add_key(&file, "Friend").is_err(), "one key a name");
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn a_sign_in_moves_from_one_profile_to_another() {
+        let from = temp("from").parent().unwrap().to_path_buf();
+        let to = temp("to").parent().unwrap().to_path_buf();
+        let s = crate::webmusic::Session::new("SAPISID=x; SID=y".into(), 0, None);
+        assert!(s.save(&from));
+        let text = serde_json::to_string(&crate::webmusic::Session::load(&from).unwrap()).unwrap();
+        crate::webmusic::Session::forget_here(&from);
+        assert!(crate::webmusic::Session::load(&from).is_none(), "moved, not copied");
+        import_session(&to, text.as_bytes()).unwrap();
+        assert_eq!(crate::webmusic::Session::load(&to).unwrap().cache_id(), s.cache_id());
+        assert!(import_session(&to, &b"not a session"[..]).is_err());
+        crate::webmusic::Session::forget_here(&to);
+        let _ = std::fs::remove_dir_all(&from);
+        let _ = std::fs::remove_dir_all(&to);
     }
 
     #[test]

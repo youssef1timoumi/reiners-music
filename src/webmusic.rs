@@ -166,6 +166,11 @@ impl Session {
         }
     }
 
+    /// Forget the session here only, as when it moves to a server: Google isn't told.
+    pub fn forget_here(data_dir: &Path) {
+        Self::remove(data_dir);
+    }
+
     /// Sign out: forget the session, including an older version's copy of it.
     pub fn remove(data_dir: &Path) {
         crate::vault::delete(VAULT, data_dir);
