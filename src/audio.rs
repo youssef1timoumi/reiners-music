@@ -652,8 +652,7 @@ pub struct AudioHandle {
 }
 
 impl AudioHandle {
-    /// One that plays nothing, for tests of what only holds it.
-    #[cfg(test)]
+    /// One that plays nothing: for tests of what only holds it, and the server (serve.rs).
     pub fn silent() -> Self {
         Self { tx: crossbeam_channel::unbounded().0, status: Arc::new(AudioStatus::default()) }
     }

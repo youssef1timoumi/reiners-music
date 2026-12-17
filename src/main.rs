@@ -51,6 +51,7 @@ mod notify;
 mod open;
 mod opus;
 mod carry;
+mod serve;
 mod phone;
 mod preset;
 mod recognize;
@@ -97,6 +98,15 @@ fn main() -> eframe::Result {
         if std::env::var_os("MALLOC_MMAP_THRESHOLD_").is_none() {
             unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024) };
         }
+    }
+    // A server for phones, with no window (see serve.rs): nothing else of the app starts.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some(serve::FLAG) {
+        if let Err(e) = serve::main(&args[1..]) {
+            eprintln!("reiners-music --serve: {e:#}");
+            std::process::exit(1);
+        }
+        return Ok(());
     }
     // The updater's helper, run from its copy in the updates folder.
     if update::apply_main() {

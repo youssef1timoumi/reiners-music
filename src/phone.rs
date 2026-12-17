@@ -25,12 +25,16 @@
 //! | `GET /v1/lyrics?id=&title=&artist=&album=&duration=` | the song's lyrics, from the source picked here, timed when they are |
 //! | `GET /v1/offline` | playlists kept downloaded here, and albums and playlists downloaded into folders of their own, with their songs |
 //! | `GET /v1/song/<id>` | the song as a plain .m4a |
+//!
+//! On a server (`reiners-music --serve`, see `serve.rs`) the same requests are answered with
+//! no window and nothing playing: each person has a key of their own instead of the one
+//! secret ([`Keys`]), `/v1/state` says `server`, and playing there is refused.
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use serde::{Deserialize, Serialize};
@@ -148,6 +152,10 @@ struct Inner {
     asks: Mutex<Asks>,
     /// Goes up each time the music is sent to the phone: the phone takes it when it sees it go up.
     handoff: AtomicU64,
+    /// On a server: the people let in, each by their own key. None on a computer.
+    keys: Option<Keys>,
+    /// Where it listens.
+    addr: SocketAddr,
 }
 
 /// The last number given, and the asks with theirs: (number, what, its value).
@@ -178,8 +186,21 @@ impl Phone {
             seen: Default::default(),
             asks: Default::default(),
             handoff: AtomicU64::new(0),
+            keys: None,
+            addr: SocketAddr::from((Ipv4Addr::UNSPECIFIED, PORT)),
         };
         Self { inner: Arc::new(inner), cmds, file, stop: None }
+    }
+
+    /// For a server: no window, nothing playing, the keys in `keys` let in, at `addr`.
+    pub fn server(backend: Backend, keys: Keys, addr: SocketAddr) -> Self {
+        let mut phone = Self::new(backend);
+        let inner = Arc::get_mut(&mut phone.inner).expect("not shared yet");
+        // The computer's one secret is no way in here.
+        *inner.token.get_mut().unwrap() = String::new();
+        inner.keys = Some(keys);
+        inner.addr = addr;
+        phone
     }
 
     pub fn is_running(&self) -> bool {
@@ -190,8 +211,8 @@ impl Phone {
         if self.stop.is_some() {
             return;
         }
-        // No secret, no server.
-        if self.inner.token.read().unwrap().is_empty() && !self.new_code() {
+        // No secret, no server (a server's keys are its own).
+        if self.inner.keys.is_none() && self.inner.token.read().unwrap().is_empty() && !self.new_code() {
             return;
         }
         let (tx, rx) = oneshot::channel();
@@ -306,6 +327,92 @@ impl PhoneNow {
 }
 
 /// This computer's name, as the phone shows it.
+/// What a server calls itself to phones: `REINERS_SERVER_NAME`, else a plain name.
+fn server_name() -> String {
+    std::env::var("REINERS_SERVER_NAME").ok().and_then(|n| phone_name(&n)).unwrap_or_else(|| "Reiner's Music server".to_owned())
+}
+
+/// A server's keys, one per person, kept in a file as SHA-256 hashes: the keys themselves
+/// are shown once, when made (`serve.rs`), and a copy of the file lets no one in. Read
+/// again whenever the file changes, so a key added or taken away counts at once, with
+/// the server running.
+pub struct Keys {
+    file: PathBuf,
+    seen: Mutex<(Option<SystemTime>, Vec<KeyEntry>)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KeyEntry {
+    pub name: String,
+    /// SHA-256 of the key, hex.
+    pub hash: String,
+    /// Unix seconds.
+    pub made: u64,
+}
+
+impl Keys {
+    pub fn new(file: PathBuf) -> Self {
+        Self { file, seen: Mutex::new((None, Vec::new())) }
+    }
+
+    /// Who `key` is, when it's one of theirs.
+    pub fn who(&self, key: &str) -> Option<String> {
+        if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let hash = hash_key(key);
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = std::fs::metadata(&self.file).and_then(|m| m.modified()).ok();
+        if changed != seen.0 || changed.is_none() {
+            *seen = (changed, read_keys(&self.file));
+        }
+        seen.1.iter().find(|k| same(&k.hash, &hash)).map(|k| k.name.clone())
+    }
+}
+
+pub fn hash_key(key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(key.to_ascii_lowercase().as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn read_keys(file: &Path) -> Vec<KeyEntry> {
+    std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Written whole to a copy that then takes the file's place, readable by this user only.
+pub fn write_keys(file: &Path, keys: &[KeyEntry]) -> std::io::Result<()> {
+    let part = file.with_extension("json.part");
+    std::fs::write(&part, serde_json::to_vec_pretty(keys).unwrap_or_default())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o600))?;
+    }
+    std::fs::rename(&part, file)
+}
+
+/// A server's pairing link for one key: `server` tells the phone it's a server.
+pub fn server_link(hosts: &[String], port: u16, key: &str) -> String {
+    let mut q = url::form_urlencoded::Serializer::new(String::new());
+    q.append_pair("host", &hosts.join(",")).append_pair("port", &port.to_string()).append_pair("token", key).append_pair("server", "1");
+    format!("reinersmusic://pair?{}", q.finish())
+}
+
+/// This machine's addresses a phone can use: private and Tailscale ones, Tailscale's first.
+pub fn server_hosts() -> Vec<String> {
+    let mut ips: Vec<Ipv4Addr> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|i| match i.ip() {
+            IpAddr::V4(ip) if tailnet(ip) || ip.is_private() => Some(ip),
+            _ => None,
+        })
+        .collect();
+    ips.sort_by_key(|ip| !tailnet(*ip));
+    ips.dedup();
+    ips.into_iter().take(3).map(|ip| ip.to_string()).collect()
+}
+
 fn computer_name() -> String {
     ["COMPUTERNAME", "HOSTNAME"].iter().find_map(|v| std::env::var(v).ok().filter(|n| !n.is_empty())).unwrap_or_else(|| "Computer".to_owned())
 }
@@ -359,9 +466,9 @@ fn hosts() -> Vec<String> {
 async fn listen(inner: Arc<Inner>) {
     let slots = Arc::new(Semaphore::new(CONNECTIONS));
     loop {
-        match TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT)).await {
+        match TcpListener::bind(inner.addr).await {
             Ok(listener) => {
-                log::info!("phone link on port {PORT}");
+                log::info!("phone link on {}", inner.addr);
                 *inner.error.lock().unwrap() = None;
                 loop {
                     let Ok(slot) = slots.clone().acquire_owned().await else { return };
@@ -493,8 +600,18 @@ impl Answer {
 
 async fn serve(mut stream: TcpStream, inner: &Inner) -> anyhow::Result<()> {
     let (mut req, length) = tokio::time::timeout(READ_WAIT, read_head(&mut stream)).await??;
-    let known = req.token.as_deref().is_some_and(|t| same(t, &inner.token.read().unwrap()));
-    if known {
+    let known = match (&inner.keys, req.token.as_deref()) {
+        (Some(keys), Some(t)) => match keys.who(t) {
+            Some(name) => {
+                log::debug!("server: {} {} from {name}", req.method, req.path);
+                true
+            }
+            None => false,
+        },
+        (None, Some(t)) => same(t, &inner.token.read().unwrap()),
+        (_, None) => false,
+    };
+    if known && inner.keys.is_none() {
         let name = req.phone.take().unwrap_or_else(|| "iPhone".to_owned());
         *inner.seen.lock().unwrap() = Some((name, Instant::now(), req.now.take()));
     }
@@ -526,7 +643,12 @@ async fn serve(mut stream: TcpStream, inner: &Inner) -> anyhow::Result<()> {
 async fn answer(req: &Request, inner: &Inner) -> anyhow::Result<Answer> {
     let backend = &inner.backend;
     let songs = |t: &[Track]| t.iter().map(Song::from).collect::<Vec<_>>();
+    let server = inner.keys.is_some();
     Ok(match (req.method.as_str(), req.path.as_str()) {
+        // Nothing plays on a server, and nothing of its own is offered.
+        ("GET", "/v1/state") if server => Answer::json(&json!({ "server": true, "computer": server_name(), "playing": false, "title": "", "artist": "" })),
+        ("POST", "/v1/cmd" | "/v1/play") if server => Answer::error("409 Conflict", "this is a server: it plays nothing"),
+        ("GET", "/v1/downloads" | "/v1/offline") if server => Answer::json(&json!([])),
         ("GET", "/v1/state") => {
             let mut state = serde_json::to_value(&*inner.state.read().unwrap())?;
             state["computer"] = computer_name().into();
