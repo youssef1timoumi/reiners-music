@@ -1,6 +1,6 @@
 # Run your own Reiner's Music server
 
-`reiners-music --serve` is Reiner's Music with no window: it answers the iPhone app's
+`reiners-music --serve` is Reiner's Music with no window: it answers the phone apps'
 search, albums, playlists, song downloads and lyrics, so phones linked to it can do all
 that with your computer off. It plays nothing itself, and it has no YouTube account:
 everyone's library stays on their own computer.
@@ -78,7 +78,7 @@ Set `REINERS_PUBLIC_URL=https://example.com/music`: the codes `add-key` prints t
 
 ## Google accounts
 
-With these set, people sign in with Google in the computer and iPhone apps instead of
+With these set, people sign in with Google in the computer and phone apps instead of
 scanning a code, and every device of one Google account shows the others in Play on.
 The server keeps the accounts and their devices (`accounts.json`), never songs.
 

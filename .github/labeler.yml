@@ -63,10 +63,16 @@
           - src/recognize/**
           - "src/ui/{account,integrations,jam,presence,recognize}.rs"
 
+"area: phone":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "src/{account,accounts,phone,phone_lists,serve}.rs"
+          - "{ios/**,android/**,deploy/**,.github/workflows/android.yml}"
+
 "area: packaging":
   - changed-files:
       - any-glob-to-any-file:
-          - "src/{autostart,update}.rs"
+          - "src/{autostart,carry,update}.rs"
           - src/ui/notes.rs
           - "{installer/**,linux/**,macos/**,flake.nix,.github/workflows/release.yml}"
 

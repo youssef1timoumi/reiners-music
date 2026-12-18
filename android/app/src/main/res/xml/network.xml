@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A computer at home is reached over plain HTTP, at an address only known once it's linked.
+     `PairLink` allows no such address but a home network's or Tailscale's; servers are HTTPS only. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

@@ -2,7 +2,8 @@ name: Release
 
 # Builds an installer and a portable download for every platform from the tagged source:
 # Windows (setup exe and portable zip, x64 and ARM64), Linux (install.sh tarball, .deb, .rpm, AppImage,
-# portable tarball, and an Arch .pkg.tar.zst when it builds) and macOS (disk image and portable zip, Apple silicon and Intel), then attaches them all to the GitHub release for that tag.
+# portable tarball, and an Arch .pkg.tar.zst when it builds) and macOS (disk image and portable zip, Apple silicon and Intel), then attaches them all to the GitHub release for that tag,
+# with the Android app's APK (android.yml). The iPhone app is built by whoever installs it: see ios/README.md.
 # Releases are written as drafts (with notes) and published here only once every
 # file is attached, so the app's updater, which reads the published releases, never
 # sees one without them. If no release exists yet, one is created as a draft to be
@@ -10,7 +11,8 @@ name: Release
 # release, the one copies before 2.0.3 read, unless the repository variable
 # HOLD_LATEST is set: then 2.0.3 stays it, to bring 2.0.2 back to 0.x.
 #
-# Nightly: at 11:47 PM Central, if main has changes to the app (its code, assets, build
+# Nightly: only with the repository variable NIGHTLIES set to 1 (each takes a lot of build
+# minutes, which a private repository pays for), or when run by hand. At 11:47 PM Central, if main has changes to the app (its code, assets, build
 # or packaging) that no release or nightly was built from, the same
 # files are built from it as version <version>-nightly.<date>, named after the version it
 # leads up to (see .github/scripts/nightly-version.sh; YTM_VERSION tells the app), and
@@ -37,8 +39,10 @@ permissions:
 env:
   # Built into the app (all optional; repository variables, Settings › Secrets and
   # variables › Actions › Variables): your Discord application's id for the status card,
+  # the server offered for signing in with Google,
   # and the Jam and lyrics workers from server/ and lyrics-server/ on your Cloudflare.
   REINERS_DISCORD_CLIENT_ID: ${{ vars.REINERS_DISCORD_CLIENT_ID }}
+  REINERS_DEFAULT_SERVER: ${{ vars.REINERS_DEFAULT_SERVER }}
   REINERS_JAM_SERVER: ${{ vars.REINERS_JAM_SERVER }}
   REINERS_LYRICS_SERVER: ${{ vars.REINERS_LYRICS_SERVER }}
   # What goes into the downloads: the code, assets, build and packaging. Only changes
@@ -50,6 +54,7 @@ jobs:
   # The version to build, and for a nightly its build number, or whether there's
   # nothing new to build one from.
   prepare:
+    if: github.event_name != 'schedule' || vars.NIGHTLIES == '1'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
@@ -352,17 +357,34 @@ jobs:
           if-no-files-found: error
 
   # Waits for the Arch package, but goes ahead without it if it failed.
+  # Not for nightlies, which the app's updater on computers is for.
+  android:
+    needs: prepare
+    if: needs.prepare.outputs.nightly == ''
+    uses: ./.github/workflows/android.yml
+    with:
+      signed: true
+    secrets: inherit
+
   attach:
     if: >-
       !cancelled() && github.ref_type == 'tag' && needs.prepare.outputs.nightly == '' &&
-      needs.windows.result == 'success' && needs.linux.result == 'success' && needs.macos.result == 'success'
-    needs: [prepare, windows, linux, arch, macos]
+      needs.windows.result == 'success' && needs.linux.result == 'success' && needs.macos.result == 'success' &&
+      needs.android.result == 'success'
+    needs: [prepare, windows, linux, arch, macos, android]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
+        with:
+          path: source
+
       - uses: actions/download-artifact@v5
         with:
           path: files
           merge-multiple: true
+
+      # The emulator's, for whoever looks into a run.
+      - run: rm -rf files/*.png files/*.txt files/*.log files/*.xml
 
       - name: Attach to release
         env:
@@ -371,11 +393,14 @@ jobs:
           HOLD_LATEST: ${{ vars.HOLD_LATEST }}
         run: |
           ls -l files
+          # Written before the tag is pushed; without it, they're written on the draft.
+          notes="source/docs/releases/$GITHUB_REF_NAME.md"
+          [ -f "$notes" ] || { notes=empty.md; : > "$notes"; }
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" files/* --clobber
             gh release edit "$GITHUB_REF_NAME" --draft=false --latest="$([ -n "$HOLD_LATEST" ] && echo false || echo true)"
           else
-            gh release create "$GITHUB_REF_NAME" files/* --draft --title "Reiner's Music ${GITHUB_REF_NAME#v}" --notes ""
+            gh release create "$GITHUB_REF_NAME" files/* --draft --title "Reiner's Music ${GITHUB_REF_NAME#v}" --notes-file "$notes"
           fi
 
   nightly:

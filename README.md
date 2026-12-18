@@ -1,12 +1,12 @@
 <div align="center">
   <img src="assets/icon/icon.png" alt="Reiner's Music app icon" width="96">
   <h1>Reiner's Music</h1>
-  <p><strong>A fast, native YouTube Music player for your desktop, with an iPhone app that plays your music anywhere.</strong></p>
+  <p><strong>A fast, native YouTube Music player for your desktop, with iPhone and Android apps that play your music anywhere.</strong></p>
   <p>Written in Rust. No Electron, no hidden browser: it draws everything itself and stays light.</p>
 
   <p>
     <a href="https://github.com/youssef1timoumi/reiners-music/releases/latest"><img src="https://img.shields.io/github/v/release/youssef1timoumi/reiners-music?style=flat-square&color=d4a443" alt="Latest release"></a>
-    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20iPhone-333?style=flat-square" alt="Platforms">
+    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iPhone-333?style=flat-square" alt="Platforms">
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-333?style=flat-square" alt="License: GPL-3.0"></a>
   </p>
 
@@ -31,14 +31,14 @@
 - Queue, radio, shuffle and smart shuffle, repeat, gapless playback and crossfade, a sleep timer.
 - Volume normalization, a 10-band equalizer, speed and pitch, slowed + reverb.
 - Downloads as tagged `.m4a` or `.opus` files with cover art and lyrics, which play offline. Playlists can stay downloaded, picking up songs added later.
-- Play on this computer, AirPlay and Chromecast speakers, or your iPhone.
+- Play on this computer, AirPlay and Chromecast speakers, or your phone.
 
 **Look and sing along**
 - Synced, word-by-word lyrics from several sources, with translations and romanization.
 - An animated album-art background, 30 themes, light and dark, your own colors and fonts.
 
 **Together**
-- **Your phone:** the iPhone app controls the computer, plays on the phone, keeps playlists for offline, and moves the music between the two. See [Your phone](#your-phone).
+- **Your phone:** the iPhone and Android apps control the computer, play on the phone, keep playlists for offline, and move the music between the two. See [Your phone](#your-phone).
 - **Jam:** listen together with friends, in sync (needs a jam server, see [Build it yourself](#build-it-yourself)).
 - Bring playlists over from Spotify; Last.fm and ListenBrainz scrobbling; Discord status.
 
@@ -49,9 +49,11 @@
 
 Downloads are on the [latest release](https://github.com/youssef1timoumi/reiners-music/releases/latest).
 
-- **Windows:** `reiners-music-setup-<version>.exe` (the `-arm64` one only for Windows on ARM). It installs for you alone, without administrator rights.
+- **Windows:** run `reiners-music-setup-<version>.exe` (the `-arm64` one only for Windows on ARM). It installs for you alone, without administrator rights. It isn't signed: if SmartScreen stops it, click **More info**, then **Run anyway**.
 - **macOS:** the `.dmg` for Apple silicon (`aarch64`) or Intel (`x86_64`). It isn't notarized: the first time, right-click the app and pick **Open**.
 - **Linux:** `.deb`, `.rpm`, AppImage, an Arch package, or the `install.sh` tarball.
+- **Android:** open `reiners-music-<version>-android.apk` on your phone, and allow your browser to install it. See [Your phone](#your-phone).
+- **iPhone:** there's no file to download: Apple only lets you install an app like this one by building it with your own Apple account. See [Your phone](#your-phone).
 
 Reiner's Music updates itself from this repository's releases (Settings › About › Updates, where you can also pick nightly builds).
 
@@ -61,20 +63,24 @@ Reiner's Music collects nothing about you. [Privacy](PRIVACY.md) lists every ser
 
 ## Your phone
 
-The iPhone app ([`ios/`](ios/README.md)) links to Reiner's Music on your computer:
+The phone apps link to Reiner's Music on your computer, which has your YouTube Music account:
 
-1. On the computer: **Settings › Connections › iPhone link**, turn it on. A QR code appears.
-2. On the iPhone: scan it with the Camera, and open the link in Reiner's Music.
+1. On the computer: turn on **Settings › Connections › Phone link**. A QR code appears.
+2. On Android: tap **Scan your computer's code** in the app. On an iPhone: scan it with the Camera, and open the link in Reiner's Music.
 
 Then, from the phone:
 - browse and search your library, and play on the computer or on the phone;
 - move what's playing between them, from either side ("Play on");
 - download songs, albums and playlists to play with no Wi-Fi and the computer off;
+- make, rename and delete playlists, add songs and take them out;
+- pick which of the computer's speakers it plays on;
 - see synced lyrics, slowed + reverb, and a queue.
 
 Away from home, install [Tailscale](https://tailscale.com) on both and sign in to the same account: the link works the same way, encrypted.
 
-The iPhone app isn't on the App Store. You install it yourself from Windows or Linux with [xtool](https://github.com/xtool-org/xtool) and a free Apple account: see [`ios/README.md`](ios/README.md). An Android app is not available yet.
+**On Android**, install the APK from the [latest release](https://github.com/youssef1timoumi/reiners-music/releases/latest), and a newer one over it to update. More in [`android/README.md`](android/README.md).
+
+**On an iPhone**, you build the app and install it yourself, as it isn't on the App Store. It takes a computer with Windows or Linux, a cable, a free Apple account and [xtool](https://github.com/xtool-org/xtool); no Mac. With a free account, Apple makes the app stop opening after 7 days: you install it again over the old one, and your downloads stay. [`ios/README.md`](ios/README.md) goes through it step by step.
 
 ## Your own server
 
@@ -93,21 +99,22 @@ Some parts use services you run yourself; give their addresses when you build (a
 | Variable | What it turns on |
 | --- | --- |
 | `REINERS_DISCORD_CLIENT_ID` | Discord status, under your own [Discord application](https://discord.com/developers/applications)'s name |
+| `REINERS_DEFAULT_SERVER` | The server offered for **Sign in with Google**, as `https://example.com/music` |
 | `REINERS_JAM_SERVER` | Jam: the worker in [`server/`](server/README.md), deployed to your Cloudflare account |
 | `REINERS_LYRICS_SERVER` | Better Lyrics' sources: the worker in [`lyrics-server/`](lyrics-server/README.md) |
 | `YTM_LASTFM_API_KEY`, `YTM_LASTFM_API_SECRET` | Last.fm scrobbling, with your [Last.fm API account](https://www.last.fm/api/account/create) |
 
-For releases, set them as repository variables (secrets for Last.fm) and push a `v<version>` tag: [`release.yml`](.github/workflows/release.yml) builds every platform.
+For releases, set them as repository variables (secrets for Last.fm) and push a `v<version>` tag: [`release.yml`](.github/workflows/release.yml) builds every platform, with the Android app once its [signing key](android/README.md#sign-releases) is in the secrets. Nightly builds are off until you set the variable `NIGHTLIES` to `1`.
 
 Before a pull request: `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`.
 
 ## Staying up to date
 
-YouTube changes often. Reiner's Music follows ytm-rs's fixes: once a day, [`upstream-sync.yml`](.github/workflows/upstream-sync.yml) checks ytm-rs and, when it has something new, opens a pull request here (or an issue when it needs a hand merge). Once it's merged, the nightly build brings it to everyone.
+YouTube changes often. Reiner's Music follows ytm-rs's fixes: once a day, [`upstream-sync.yml`](.github/workflows/upstream-sync.yml) checks ytm-rs and, when it has something new, opens a pull request here (or an issue when it needs a hand merge). Once it's merged, the next release brings it to everyone.
 
 ## Credits
 
-Reiner's Music is a fork of **[ytm-rs](https://github.com/grapedjuice/ytm-rs)**, © GrapeJuice and its contributors, licensed under the GPL-3.0. Most of the desktop app is their work; the iPhone app, the phone link, the server mode and the branding are Reiner's Music's. Thanks to them, and to:
+Reiner's Music is a fork of **[ytm-rs](https://github.com/grapedjuice/ytm-rs)**, © GrapeJuice and its contributors, licensed under the GPL-3.0. Most of the desktop app is their work; the iPhone and Android apps, the phone link, the server mode and the branding are Reiner's Music's. Thanks to them, and to:
 
 - [egui](https://github.com/emilk/egui) for the interface; [rodio](https://github.com/RustAudio/rodio) and Symphonia for audio.
 - yt-dlp's [EJS](https://github.com/yt-dlp/ejs) solver, run in QuickJS.

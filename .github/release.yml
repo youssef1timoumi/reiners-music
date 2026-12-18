@@ -8,6 +8,8 @@ changelog:
       labels: [bug]
     - title: Translations
       labels: ["area: translations"]
+    - title: Phone apps
+      labels: ["area: phone"]
     - title: Installing and packages
       labels: ["area: packaging"]
     - title: Everything else
