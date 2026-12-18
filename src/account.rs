@@ -340,7 +340,7 @@ async fn sign_in(http: &reqwest::Client, server: &str) -> anyhow::Result<Saved> 
         .append_pair("code_challenge_method", "S256")
         .append_pair("state", &state)
         .append_pair("prompt", "select_account");
-    crate::open::url(auth.as_str())?;
+    crate::lastfm::open_browser(auth.as_str());
 
     // The browser comes back here; anything else that knocks without our state is turned away.
     let code = tokio::time::timeout(SIGN_IN_WAIT, async {

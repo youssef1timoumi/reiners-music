@@ -376,7 +376,7 @@ async fn call(http: &reqwest::Client, method: &str, params: &[(&str, &str)], sk:
     Ok(v)
 }
 
-fn open_browser(url: &str) {
+pub(crate) fn open_browser(url: &str) {
     #[cfg(windows)]
     unsafe {
         use windows::Win32::UI::Shell::ShellExecuteW;
