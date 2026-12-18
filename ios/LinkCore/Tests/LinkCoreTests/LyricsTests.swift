@@ -50,3 +50,30 @@ final class ServerLinkTests: XCTestCase {
         XCTAssertNil(PairLink("reinersmusic://pair?host=8.8.8.8&port=26541&token=\(token)&server=1"))
     }
 }
+
+final class AccountTests: XCTestCase {
+    func testServersAreHTTPSOnly() {
+        XCTAssertEqual(Account.normalize(" reinersbot.space/music/ "), "https://reinersbot.space/music")
+        XCTAssertNil(Account.normalize("http://reinersbot.space/music"))
+        XCTAssertNil(Account.normalize(""))
+    }
+
+    func testASignInMakesAServerLink() throws {
+        let key = String(repeating: "ab", count: 32)
+        let link = try XCTUnwrap(Account.link(base: "https://reinersbot.space/music", key: key))
+        XCTAssertTrue(link.isServer)
+        XCTAssertEqual(link.base, "https://reinersbot.space/music")
+        XCTAssertEqual(link.token, key)
+    }
+
+    func testGooglesRedirectIsTheIDTurnedAround() {
+        XCTAssertEqual(Account.redirectScheme(clientID: "123-abc.apps.googleusercontent.com"), "com.googleusercontent.apps.123-abc")
+    }
+
+    func testCommandsReadAsTheComputerSendsThem() throws {
+        let text = #"[{"from":"ab12","cmd":{"cmd":"play","songs":[{"id":"abcdefghijk","title":"T","artist":"A"}],"index":0,"position_ms":3000}},{"from":"ab12","cmd":{"cmd":"pause"}}]"#
+        let got = try JSONDecoder().decode([Delivered].self, from: Data(text.utf8))
+        XCTAssertEqual(got.map(\.cmd.cmd), ["play", "pause"])
+        XCTAssertEqual(got[0].cmd.songs?.first?.id, "abcdefghijk")
+    }
+}

@@ -1,3 +1,4 @@
+import CryptoKit
 import LinkCore
 import MediaPlayer
 import SwiftUI
@@ -60,6 +61,10 @@ final class AppModel: ObservableObject {
         player.onFinished = { [weak self] in self?.finished() }
         player.onChange = { [weak self] in self?.showOnLockScreen() }
         takeCommands()
+        if let data = UserDefaults.standard.data(forKey: "account"), let saved = try? JSONDecoder().decode(AccountInfo.self, from: data), server != nil {
+            account = saved
+            startAccount()
+        }
     }
 
     // MARK: Link
@@ -110,6 +115,206 @@ final class AppModel: ObservableObject {
         server = nil
         serverUp = false
         Keychain.save(nil, as: .server)
+        // The account's key was the server's: signed out with it.
+        account = nil
+        devices = []
+        inboxTask?.cancel()
+        saveAccount()
+    }
+
+    // MARK: Account (signed in with Google to the server)
+
+    struct AccountInfo: Codable {
+        var email: String
+        var name: String?
+        var device: String
+        var base: String
+    }
+
+    /// The server people sign in to unless they type another.
+    static let defaultServer = "reinersbot.space/music"
+
+    @Published private(set) var account: AccountInfo?
+    /// The account's other devices, as last heard.
+    @Published private(set) var devices: [AccountDevice] = []
+    @Published private(set) var signingIn = false
+    private var inboxTask: Task<Void, Never>?
+    private var accountAskedAt: Date?
+
+    struct PendingSignIn {
+        var base: String
+        var url: URL
+        var scheme: String
+        var redirect: String
+        var verifier: String
+        var state: String
+    }
+
+    /// Where to send the browser to sign in with Google for the server at `text`.
+    func prepareSignIn(server text: String) async -> PendingSignIn? {
+        guard let base = Account.normalize(text) else {
+            error = AccountError.badServer.localizedDescription
+            return nil
+        }
+        signingIn = true
+        do {
+            let config = try await Account.config(base: base)
+            guard config.google, let id = config.ios_client_id, !id.isEmpty else { throw AccountError.noGoogle }
+            let scheme = Account.redirectScheme(clientID: id)
+            let redirect = scheme + ":/oauth2redirect"
+            let verifier = Self.randomText(), state = Self.randomText()
+            let challenge = Data(SHA256.hash(data: Data(verifier.utf8))).base64URL
+            var c = URLComponents(string: "https://accounts.google.com/o/oauth2/v2/auth")!
+            c.queryItems = [
+                URLQueryItem(name: "client_id", value: id),
+                URLQueryItem(name: "redirect_uri", value: redirect),
+                URLQueryItem(name: "response_type", value: "code"),
+                URLQueryItem(name: "scope", value: "openid email profile"),
+                URLQueryItem(name: "code_challenge", value: challenge),
+                URLQueryItem(name: "code_challenge_method", value: "S256"),
+                URLQueryItem(name: "state", value: state),
+                URLQueryItem(name: "prompt", value: "select_account"),
+            ]
+            return PendingSignIn(base: base, url: c.url!, scheme: scheme, redirect: redirect, verifier: verifier, state: state)
+        } catch {
+            signingIn = false
+            self.error = error.localizedDescription
+            return nil
+        }
+    }
+
+    /// Google came back (`callback`, nil when cancelled): the server makes this iPhone one
+    /// of the account's devices.
+    func finishSignIn(_ pending: PendingSignIn, callback: URL?) async {
+        defer { signingIn = false }
+        guard let callback else { return }
+        let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
+        guard value("state") == pending.state else { return }
+        guard let code = value("code") else {
+            if let why = value("error"), why != "access_denied" { error = "Google said: \(why)" }
+            return
+        }
+        do {
+            let signed = try await Account.signIn(base: pending.base, code: code, verifier: pending.verifier, redirect: pending.redirect, deviceName: name)
+            guard let link = Account.link(base: pending.base, key: signed.key) else { throw AccountError.badServer }
+            accept(link)
+            account = AccountInfo(email: signed.email, name: signed.name, device: signed.device, base: pending.base)
+            saveAccount()
+            startAccount()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func signOut() {
+        let server = server
+        Task { try? await server?.signOut() }
+        unlinkServer()
+    }
+
+    private func saveAccount() {
+        UserDefaults.standard.set(account.flatMap { try? JSONEncoder().encode($0) }, forKey: "account")
+    }
+
+    private static func randomText() -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        return Data(bytes).base64URL
+    }
+
+    /// Commands the account's other devices send here, waited for while signed in.
+    private func startAccount() {
+        inboxTask?.cancel()
+        guard account != nil, let server else { return }
+        inboxTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do {
+                    let got = try await server.inbox(wait: 20)
+                    for delivered in got { self?.obeyDevice(delivered.cmd) }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    try? await Task.sleep(for: .seconds(5))
+                }
+            }
+        }
+    }
+
+    /// Tells the server what plays here and asks for the other devices, every 5 s at most.
+    private func syncAccount() async {
+        guard account != nil, let server else { return }
+        if let at = accountAskedAt, Date().timeIntervalSince(at) < 5 { return }
+        accountAskedAt = Date()
+        let here = output == .phone
+        let song = here ? current : nil
+        try? await server.presence(DeviceNow(id: song?.id, title: song?.title, artist: song?.artist, playing: here && player.playing, position_ms: here ? player.position * 1000 : nil))
+        do {
+            devices = try await server.devices().devices.filter { !$0.me }
+        } catch LinkError.unlinked {
+            unlinkServer()
+            error = "This iPhone was signed out of your Reiner's Music account."
+        } catch {}
+    }
+
+    private func obeyDevice(_ c: DeviceCommand) {
+        switch c.cmd {
+        case "play":
+            guard let songs = c.songs, !songs.isEmpty else { return }
+            playHere(songs, at: min(max(c.index ?? 0, 0), songs.count - 1), seconds: (c.position_ms ?? 0) / 1000)
+        case "pause": if player.playing { player.pause() }
+        case "resume": if !player.playing, player.isLoaded { try? player.resume() }
+        case "toggle": if output == .phone { toggle() }
+        case "next": if output == .phone { next() }
+        case "prev": if output == .phone { previous() }
+        case "seek": if let s = c.value, output == .phone { seek(s) }
+        default: break
+        }
+    }
+
+    /// Music another device handed over: it goes on here, from where it was.
+    private func playHere(_ songs: [Song], at i: Int, seconds: Double) {
+        if output == .computer, connected { tell(.pause) }
+        ask += 1
+        let this = ask
+        output = .phone
+        queue = songs
+        index = i
+        loading = true
+        Task {
+            do {
+                let url = try await store.fetch(songs[i], from: source)
+                guard this == ask else { return }
+                loading = false
+                try player.play(url, at: seconds)
+            } catch {
+                guard this == ask else { return }
+                loading = false
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    /// What plays (here, or on the computer from here) goes on on another device of the account.
+    func playOn(_ device: AccountDevice) {
+        guard let server else { return }
+        let songs = shownQueue
+        guard let index = shownIndex, songs.indices.contains(index) else {
+            error = "Play something first, then send it to another device."
+            return
+        }
+        let first = max(0, index - 20)
+        let sent = Array(songs[first ..< min(songs.count, first + 100)])
+        let at = position
+        Task {
+            do {
+                try await server.send(.play(sent, index: index - first, at: at), to: device.id)
+                if output == .phone { player.pause() } else { tell(.pause) }
+                added = "Playing on \(device.name)"
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
     }
 
     /// When the server was last asked: with the computer there, it's asked now and then,
@@ -134,6 +339,7 @@ final class AppModel: ObservableObject {
     func follow() async {
         while !Task.isCancelled {
             await refresh()
+            await syncAccount()
             // Often enough for the computer's "Play on" to be quick to answer.
             try? await Task.sleep(for: .seconds(output == .computer ? 1 : 2))
         }
@@ -599,5 +805,12 @@ final class AppModel: ObservableObject {
     /// Made off the main actor: iOS asks for the picture on a thread of its own.
     private nonisolated static func art(_ image: UIImage) -> MPMediaItemArtwork {
         MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+    }
+}
+
+extension Data {
+    /// Base64 for a URL: `-` and `_`, no padding.
+    var base64URL: String {
+        base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
 }

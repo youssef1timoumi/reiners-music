@@ -29,7 +29,7 @@ struct RootView: View {
             page(LibraryView()).tabItem { Label("Library", systemImage: "music.note.list") }
             page(SearchView()).tabItem { Label("Search", systemImage: "magnifyingglass") }
             page(DownloadsView()).tabItem { Label("Downloads", systemImage: "arrow.down.circle") }
-            page(ComputerView()).tabItem { Label("Computer", systemImage: "desktopcomputer") }
+            page(ComputerView()).tabItem { Label("Devices", systemImage: "laptopcomputer.and.iphone") }
         }
         .sheet(isPresented: $showPlayer) { PlayerView().problems(model, shown: showPlayer) }
         .alert(model.offered?.isServer == true ? "Link with this server?" : "Link with this computer?", isPresented: offering, presenting: model.offered) { link in

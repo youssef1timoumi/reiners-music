@@ -277,6 +277,7 @@ struct DevicesView: View {
                                 .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.white.opacity(0.06)))
                         }
                     }
+                    ForEach(model.devices) { AccountDeviceRow(device: $0) }
                     Text("What plays carries on from where it is. In Reiner's Music on your computer, Play on lists this iPhone too while the app is open.")
                         .font(.footnote).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)

@@ -138,10 +138,25 @@ struct OfflineBanner: View {
 
 struct LinkFirst: View {
     var body: some View {
-        ContentUnavailableView {
-            Label("Link your computer", systemImage: "qrcode.viewfinder")
-        } description: {
-            Text("In Reiner's Music on your computer, open Settings › Connections, turn on iPhone link, and scan the code with the Camera app. Or scan a server code someone gave you.")
+        ScrollView {
+            VStack(spacing: 28) {
+                VStack(spacing: 12) {
+                    Image(systemName: "laptopcomputer.and.iphone")
+                        .font(.system(size: 54, weight: .semibold))
+                        .foregroundStyle(LinearGradient(colors: [.red, .orange], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    Text("Your music, everywhere").font(.title2.bold())
+                    Text("Sign in with Google here and in Reiner's Music on your computer. Your devices find each other, from anywhere.")
+                        .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
+                SignInCard()
+                VStack(spacing: 6) {
+                    Label("Or link with a code", systemImage: "qrcode.viewfinder").font(.footnote.weight(.semibold))
+                    Text("In Reiner's Music on your computer, open Settings › Connections, turn on iPhone link, and scan the code with the Camera app.")
+                        .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
+            }
+            .padding(24)
+            .padding(.top, 30)
         }
     }
 }
@@ -730,8 +745,9 @@ struct ComputerView: View {
                 LinkFirst()
             } else {
                 List {
+                    AccountSection()
                     if model.link != nil { computerSections }
-                    if let server = model.serverLink { serverSection(server) }
+                    if let server = model.serverLink, model.account == nil { serverSection(server) }
                 }
                 .confirmationDialog("Unlink \(model.computerName)?", isPresented: $unlinking, titleVisibility: .visible) {
                     Button("Unlink", role: .destructive) { model.unlink() }
@@ -745,7 +761,7 @@ struct ComputerView: View {
                 }
             }
         }
-        .navigationTitle(model.link == nil ? "Server" : "Computer")
+        .navigationTitle("Devices")
     }
 
     private func serverSection(_ link: PairLink) -> some View {
@@ -800,12 +816,6 @@ struct ComputerView: View {
                             .disabled(!model.connected)
                             .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                             .listRowBackground(Color.clear)
-                    }
-                    Section {
-                        Text("Away from home? Install Tailscale on this iPhone and your computer and sign in to both with the same account. Then turn iPhone link off and on in Reiner's Music and scan the new code: it then works over mobile data too.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    } header: {
-                        Text("From anywhere")
                     }
                     Section {
                         Button("Unlink this computer", role: .destructive) { unlinking = true }

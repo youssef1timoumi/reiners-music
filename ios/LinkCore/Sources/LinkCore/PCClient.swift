@@ -41,6 +41,28 @@ public actor PCClient {
     }
 
     public func state() async throws -> PCState { try await get("/v1/state", timeout: 5) }
+
+    // MARK: A server's account (signed in with Google)
+
+    public func devices() async throws -> AccountDevices { try await get("/v1/devices", timeout: 10) }
+
+    public func presence(_ now: DeviceNow) async throws {
+        _ = try await ask("POST", "/v1/presence", body: JSONEncoder().encode(now), timeout: 10)
+    }
+
+    /// Commands sent to this device, waiting up to `wait` seconds for one.
+    public func inbox(wait: Int) async throws -> [Delivered] {
+        try JSONDecoder().decode([Delivered].self, from: await ask("GET", "/v1/inbox", ["wait": String(wait)], timeout: Double(wait) + 15))
+    }
+
+    public func send(_ command: DeviceCommand, to device: String) async throws {
+        guard device.allSatisfy({ $0.isHexDigit }) else { throw LinkError.notFound }
+        _ = try await ask("POST", "/v1/devices/\(device)/cmd", body: JSONEncoder().encode(command), timeout: 15)
+    }
+
+    public func signOut() async throws {
+        _ = try await ask("POST", "/v1/account/signout", timeout: 10)
+    }
     public func library() async throws -> Library { try await get("/v1/library") }
     public func downloads() async throws -> [Song] { try await get("/v1/downloads") }
     /// Playlists and albums downloaded on the computer. Older versions of the desktop app have none.
