@@ -476,6 +476,12 @@ pub struct App {
     remote_enabled: bool,
     /// The companion iPhone app's server. Off until Connections enables it.
     phone: crate::phone::Phone,
+    /// Signed in with Google to a Reiner's Music server: the account's other devices.
+    account: crate::account::Account,
+    /// The server typed in Settings, for signing in.
+    account_server: String,
+    /// When the account's server was last told what plays here.
+    account_told: Option<std::time::Instant>,
     phone_enabled: bool,
     /// When the phone was last told what plays.
     phone_told: Option<std::time::Instant>,
@@ -1072,6 +1078,8 @@ impl App {
         let remote_enabled = get("remote_enabled").is_some_and(|v| v == "1");
         let phone_enabled = get("phone_enabled").is_some_and(|v| v == "1");
         let phone = crate::phone::Phone::new(backend.clone());
+        let account = crate::account::Account::new(backend.clone());
+        let account_server = get("account_server").unwrap_or_else(|| crate::account::default_server().to_owned());
         let app_icon = crate::appicon::load(backend.data_dir());
         let offline_playlist_scope = backend.playlist_cache_scope();
         let offline_playlists = offline_playlists::Snapshots::load(backend.data_dir(), offline_playlist_scope.as_ref());
@@ -1137,6 +1145,9 @@ impl App {
             remote: crate::remote::Remote::new(),
             remote_enabled,
             phone,
+            account,
+            account_server,
+            account_told: None,
             phone_enabled,
             phone_told: None,
             phone_generation: 0,
@@ -2128,6 +2139,7 @@ impl eframe::App for App {
         }
         self.sync_remote(ctx);
         self.sync_phone(ctx);
+        self.sync_account();
         self.sync_tempo();
         self.sync_discord(ctx);
         self.sync_song_notification(ctx);
@@ -2692,6 +2704,7 @@ impl eframe::App for App {
         storage.set_string("discord", serde_json::to_string(&self.discord_prefs).unwrap_or_default());
         storage.set_string("remote_enabled", b(self.remote_enabled));
         storage.set_string("phone_enabled", b(self.phone_enabled));
+        storage.set_string("account_server", self.account_server.clone());
         storage.set_string("default_theme", b(false));
         if dev_var("YTM_APPEARANCE").is_none() {
             storage.set_string("appearance", self.appearance.key().to_owned());

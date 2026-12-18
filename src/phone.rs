@@ -636,7 +636,7 @@ impl Answer {
 async fn serve(mut stream: TcpStream, inner: &Inner) -> anyhow::Result<()> {
     let (mut req, length) = tokio::time::timeout(READ_WAIT, read_head(&mut stream)).await??;
     // Signing in with Google is the one thing asked with no key yet.
-    let signing_in = req.method == "POST" && req.path == "/v1/account/google" && inner.accounts.is_some();
+    let signing_in = inner.accounts.is_some() && ((req.method == "POST" && req.path == "/v1/account/google") || (req.method == "GET" && req.path == "/v1/account/config"));
     let known = match (&inner.keys, req.token.as_deref()) {
         _ if signing_in => true,
         (Some(keys), Some(t)) => match keys.who(t) {
@@ -690,19 +690,38 @@ async fn serve(mut stream: TcpStream, inner: &Inner) -> anyhow::Result<()> {
 async fn account_answer(req: &Request, inner: &Inner) -> anyhow::Result<Option<Answer>> {
     let Some(accounts) = &inner.accounts else { return Ok(None) };
     let path = req.path.as_str();
+    if req.method == "GET" && path == "/v1/account/config" {
+        return Ok(Some(Answer::json(&crate::accounts::config())));
+    }
     if req.method == "POST" && path == "/v1/account/google" {
         if !crate::accounts::Accounts::enabled() {
             return Ok(Some(Answer::error("404 Not Found", "this server has no accounts: link with its code instead")));
         }
         #[derive(Deserialize)]
         struct SignIn {
+            #[serde(default)]
             id_token: String,
+            /// Or a code to trade, from `client` ("desktop" or "ios").
+            #[serde(default)]
+            code: String,
+            #[serde(default)]
+            code_verifier: String,
+            #[serde(default)]
+            redirect_uri: String,
+            #[serde(default)]
+            client: String,
             #[serde(default)]
             device_name: String,
             #[serde(default)]
             device_kind: String,
         }
-        let Ok(ask) = serde_json::from_slice::<SignIn>(&req.body) else { return Ok(Some(Answer::error("400 Bad Request", "not a sign-in"))) };
+        let Ok(mut ask) = serde_json::from_slice::<SignIn>(&req.body) else { return Ok(Some(Answer::error("400 Bad Request", "not a sign-in"))) };
+        if !ask.code.is_empty() {
+            match crate::accounts::exchange(&inner.backend.http(), &ask.client, &ask.code, &ask.code_verifier, &ask.redirect_uri).await {
+                Ok(token) => ask.id_token = token,
+                Err(e) => return Ok(Some(Answer::error("401 Unauthorized", &format!("{e:#}")))),
+            }
+        }
         let claims = match crate::accounts::verify(&inner.backend.http(), &ask.id_token).await {
             Ok(c) => c,
             Err(e) => return Ok(Some(Answer::error("401 Unauthorized", &format!("{e:#}")))),
@@ -833,7 +852,7 @@ fn is_video_id(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn parse_cmd(text: &str) -> Option<Cmd> {
+pub(crate) fn parse_cmd(text: &str) -> Option<Cmd> {
     if let Some(cmd) = remote::parse_cmd(text) {
         return Some(Cmd::Player(cmd));
     }
@@ -851,7 +870,7 @@ fn parse_cmd(text: &str) -> Option<Cmd> {
     })
 }
 
-fn parse_play(body: &[u8]) -> Option<Cmd> {
+pub(crate) fn parse_play(body: &[u8]) -> Option<Cmd> {
     let p: Play = serde_json::from_slice(body).ok()?;
     if p.index >= p.songs.len() || !p.songs.iter().all(|s| is_video_id(&s.id)) {
         return None;

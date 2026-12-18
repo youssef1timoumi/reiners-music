@@ -3769,6 +3769,39 @@ fn settings_app_icon(app: &mut App, ui: &mut Ui) {
     });
 }
 
+/// Signing in with Google to a Reiner's Music server, so the account's devices see each other.
+fn account_rows(app: &mut App, ui: &mut Ui) {
+    let signed = app.account.signed_in();
+    let busy = app.account.busy();
+    let desc = match &signed {
+        Some((email, _)) => tr!("account-signed-in", email = email.as_str()),
+        None if busy => tr!("account-finish-in-browser").to_owned(),
+        None => tr!("account-desc").to_owned(),
+    };
+    let typed = !app.account_server.trim().is_empty();
+    let (mut sign_in, mut sign_out) = (false, false);
+    setting_row(ui, tr!("account-title"), Some(&desc), |ui| {
+        if signed.is_some() {
+            sign_out = pill(ui, tr!("account-sign-out"), None, false).clicked();
+        } else if busy {
+            widgets::loader(ui);
+        } else {
+            sign_in = pill(ui, tr!("account-sign-in"), None, typed).clicked() && typed;
+        }
+    });
+    if signed.is_none() && !busy && filter_hit(&format!("{} {desc}", tr!("account-title"))) {
+        let resp = super::text_field(ui, tr!("account-server"), &mut app.account_server, false, tr!("account-server-hint"));
+        sign_in |= typed && resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        ui.add_space(12.0);
+    }
+    if sign_in {
+        app.account.sign_in(&app.account_server);
+    }
+    if sign_out {
+        app.account.sign_out();
+    }
+}
+
 /// Settings › Connections, above Discord's sections (`presence::settings`).
 fn settings_connections(app: &mut App, ui: &mut Ui) {
     let mut remote_enabled = app.remote_enabled;
@@ -3783,6 +3816,8 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
         if app.phone_enabled && filter_hit(tr!("settings-phone-link")) {
             phone_code(app, ui);
         }
+        divider(ui);
+        account_rows(app, ui);
         divider(ui);
         let busy = app.lastfm_busy.load(Ordering::Relaxed);
         let available = crate::lastfm::available();
@@ -4482,6 +4517,35 @@ pub(super) fn play_on_menu(app: &mut App, opened: bool, popup: egui::Popup, widt
                         ui.add_space(12.0);
                         ui.label(egui::RichText::new(tr!("settings-iphone-open-app", name = name.as_str())).font(theme::regular(12.0)).color(theme::text_dim()));
                     });
+                }
+            }
+            // The account's other devices, wherever they are: picked, the music goes on there.
+            let devices = app.account.devices();
+            if !devices.is_empty() {
+                widgets::menu_divider(ui);
+                super::nowplaying::menu_caption(ui, tr!("account-your-devices"));
+                for d in &devices {
+                    let icon = Some(if d.kind == "iphone" { theme::icon::CAST } else { theme::icon::MONITOR_SPEAKER });
+                    if d.online {
+                        if option_row_marked(ui, &d.name, icon, false).clicked() {
+                            let (id, name) = (d.id.clone(), d.name.clone());
+                            app.play_on_device(&id, &name);
+                            ui.close();
+                        }
+                        if !d.title.is_empty() {
+                            let what = if d.artist.is_empty() { d.title.clone() } else { format!("{} · {}", d.title, d.artist) };
+                            ui.horizontal(|ui| {
+                                ui.add_space(12.0);
+                                ui.label(egui::RichText::new(what).font(theme::regular(12.0)).color(if d.playing { theme::text() } else { theme::text_dim() }));
+                            });
+                        }
+                    } else {
+                        ui.add_enabled_ui(false, |ui| option_row_marked(ui, &d.name, icon, false));
+                        ui.horizontal(|ui| {
+                            ui.add_space(12.0);
+                            ui.label(egui::RichText::new(tr!("account-device-closed")).font(theme::regular(12.0)).color(theme::text_dim()));
+                        });
+                    }
                 }
             }
             widgets::menu_divider(ui);

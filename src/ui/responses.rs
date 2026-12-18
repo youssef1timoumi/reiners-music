@@ -134,6 +134,10 @@ impl App {
         for cmd in self.phone.drain() {
             self.on_phone(cmd);
         }
+        // From the account's other devices: the same as the phone's.
+        for cmd in self.account.drain() {
+            self.on_phone(cmd);
+        }
         // Playing here (not at a jam host's position): where it's left is noted.
         if self.left_from.is_none() && !self.jam.guest() && self.audio.status.started(self.generation) {
             self.left_from = self.current().map(|t| t.id.clone());

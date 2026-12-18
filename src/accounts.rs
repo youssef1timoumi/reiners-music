@@ -1,10 +1,15 @@
 //! Accounts on a Reiner's Music server (`--serve`): sign in with Google, and every device
 //! of the same Google account knows the others, as places the music can go.
 //!
-//! - A device signs in with a Google ID token (from "Sign in with Google" in the app). The
-//!   server asks Google whether it's genuine (`tokeninfo`), that it was made for this app
-//!   (`REINERS_GOOGLE_CLIENT_IDS`), and that the email is allowed (`REINERS_ALLOWED_EMAILS`:
+//! - A device signs in with Google in the browser, and gives the server what Google gave
+//!   back (a code, which the server trades with Google itself, so the computer app holds
+//!   no secret). The server asks Google whether the sign-in is genuine (`tokeninfo`), made
+//!   for this app (its client IDs), and for an allowed email (`REINERS_ALLOWED_EMAILS`:
 //!   with none listed, nobody gets in, since a server fetches songs with its own sign-in).
+//!
+//!   Set up with `REINERS_GOOGLE_DESKTOP_CLIENT_ID` and `REINERS_GOOGLE_DESKTOP_SECRET` (a
+//!   "Desktop app" OAuth client) and `REINERS_GOOGLE_IOS_CLIENT_ID` (an "iOS" one), made in
+//!   Google Cloud Console. The apps read the IDs from the server (`config`).
 //! - It gets a device key of its own (256-bit, kept hashed), sent with each request after.
 //! - Devices tell the server what they play (`presence`), list each other (`devices`), and
 //!   send each other commands, kept for the one they're for until it asks (`inbox`, which
@@ -29,6 +34,8 @@ const INBOX: usize = 32;
 const MAX_DEVICES: usize = 12;
 /// What a device says it plays, at most.
 const MAX_STATE: usize = 16 * 1024;
+/// A command, at most: one handing the music over carries its songs.
+const MAX_CMD: usize = 128 * 1024;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Store {
@@ -124,6 +131,63 @@ pub fn check(claims: &Claims, client_ids: &[String], allowed: &[String], now: u6
     Ok(())
 }
 
+fn var(name: &str) -> Option<String> {
+    std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
+/// The OAuth clients sign-ins may be made for.
+fn client_ids() -> Vec<String> {
+    let mut ids = list("REINERS_GOOGLE_CLIENT_IDS");
+    ids.extend(["REINERS_GOOGLE_DESKTOP_CLIENT_ID", "REINERS_GOOGLE_IOS_CLIENT_ID"].iter().filter_map(|v| var(v)).map(|v| v.to_ascii_lowercase()));
+    ids
+}
+
+/// What the apps need to sign in here: the client IDs, which aren't secret.
+pub fn config() -> Value {
+    json!({
+        "google": Accounts::enabled(),
+        "desktop_client_id": var("REINERS_GOOGLE_DESKTOP_CLIENT_ID"),
+        "ios_client_id": var("REINERS_GOOGLE_IOS_CLIENT_ID"),
+    })
+}
+
+/// A redirect Google may send a sign-in back to: this computer only, or the iPhone app's.
+fn redirect_ok(client: &str, redirect: &str) -> bool {
+    match client {
+        "desktop" => redirect.strip_prefix("http://127.0.0.1:").is_some_and(|rest| {
+            let port = rest.split('/').next().unwrap_or_default();
+            !port.is_empty() && port.parse::<u16>().is_ok() && rest[port.len()..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/')
+        }),
+        "ios" => var("REINERS_GOOGLE_IOS_CLIENT_ID").is_some_and(|id| {
+            let scheme = format!("com.googleusercontent.apps.{}", id.trim_end_matches(".apps.googleusercontent.com"));
+            redirect == format!("{scheme}:/oauth2redirect")
+        }),
+        _ => false,
+    }
+}
+
+/// Trades the code Google gave the app (with its PKCE verifier) for an ID token.
+pub async fn exchange(http: &reqwest::Client, client: &str, code: &str, verifier: &str, redirect: &str) -> anyhow::Result<String> {
+    anyhow::ensure!(redirect_ok(client, redirect), "that sign-in didn't come back to this app");
+    anyhow::ensure!(code.len() < 1024 && (43..=128).contains(&verifier.len()), "not a sign-in");
+    let (id, secret) = match client {
+        "desktop" => (var("REINERS_GOOGLE_DESKTOP_CLIENT_ID"), var("REINERS_GOOGLE_DESKTOP_SECRET")),
+        _ => (var("REINERS_GOOGLE_IOS_CLIENT_ID"), None),
+    };
+    let id = id.ok_or_else(|| anyhow::anyhow!("signing in from this app isn't set up on this server"))?;
+    let mut form = vec![("code", code), ("client_id", &id), ("code_verifier", verifier), ("redirect_uri", redirect), ("grant_type", "authorization_code")];
+    if let Some(secret) = &secret {
+        form.push(("client_secret", secret));
+    }
+    #[derive(Deserialize)]
+    struct Tokens {
+        id_token: String,
+    }
+    let reply = http.post("https://oauth2.googleapis.com/token").form(&form).timeout(Duration::from_secs(15)).send().await?;
+    anyhow::ensure!(reply.status().is_success(), "Google didn't accept that sign-in ({})", reply.status());
+    Ok(reply.json::<Tokens>().await?.id_token)
+}
+
 /// Asks Google whether `id_token` is genuine, and what it says.
 pub async fn verify(http: &reqwest::Client, id_token: &str) -> anyhow::Result<Claims> {
     anyhow::ensure!(id_token.len() < 4096 && id_token.bytes().all(|b| b.is_ascii_graphic()), "not a sign-in token");
@@ -152,7 +216,7 @@ impl Accounts {
 
     /// Whether signing in with Google is set up here.
     pub fn enabled() -> bool {
-        !list("REINERS_GOOGLE_CLIENT_IDS").is_empty()
+        !client_ids().is_empty()
     }
 
     fn save(&self, store: &Store) -> anyhow::Result<()> {
@@ -162,7 +226,7 @@ impl Accounts {
     /// A Google sign-in checked: the account (made the first time) gets a new device, whose
     /// key is returned, shown to this device only.
     pub fn sign_in(&self, claims: &Claims, device_name: &str, kind: &str) -> anyhow::Result<(String, Who)> {
-        check(claims, &list("REINERS_GOOGLE_CLIENT_IDS"), &list("REINERS_ALLOWED_EMAILS"), now_secs()).map_err(|e| anyhow::anyhow!(e))?;
+        check(claims, &client_ids(), &list("REINERS_ALLOWED_EMAILS"), now_secs()).map_err(|e| anyhow::anyhow!(e))?;
         self.add_device(&claims.sub, &claims.email, &claims.name, device_name, kind)
     }
 
@@ -247,7 +311,7 @@ impl Accounts {
     /// A command for another device of the same account. False when there's no such device.
     pub fn send(&self, who: &Who, to: &str, command: &[u8]) -> bool {
         let Ok(command) = serde_json::from_slice::<Value>(command) else { return false };
-        if command.to_string().len() > MAX_STATE || !self.same_account(who, to) {
+        if command.to_string().len() > MAX_CMD || !self.same_account(who, to) {
             return false;
         }
         let mut live = self.live.lock().unwrap();
@@ -398,6 +462,16 @@ mod tests {
 
     fn waiting_target(a: &Accounts, me: &Who) -> String {
         a.devices(me)["devices"].as_array().unwrap().iter().find(|d| d["me"] == json!(false)).unwrap()["id"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn sign_ins_come_back_to_this_computer_only() {
+        assert!(redirect_ok("desktop", "http://127.0.0.1:53123"));
+        assert!(redirect_ok("desktop", "http://127.0.0.1:53123/"));
+        assert!(!redirect_ok("desktop", "http://127.0.0.1.evil.com:80/"));
+        assert!(!redirect_ok("desktop", "https://evil.com/"));
+        assert!(!redirect_ok("desktop", "http://127.0.0.1:99999/"));
+        assert!(!redirect_ok("other", "http://127.0.0.1:53123/"));
     }
 
     #[test]

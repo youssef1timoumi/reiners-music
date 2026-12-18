@@ -228,6 +228,46 @@ impl App {
         });
     }
 
+    /// Tell the account's server what plays here, once a second at most, and show what
+    /// went wrong with it.
+    pub(super) fn sync_account(&mut self) {
+        if let Some(e) = self.account.take_error() {
+            self.toast(e);
+        }
+        if self.account.signed_in().is_none() || self.account_told.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        self.account_told = Some(std::time::Instant::now());
+        let now = match self.current() {
+            Some(t) => serde_json::json!({
+                "id": t.id,
+                "title": t.title,
+                "artist": t.artists.first().map(|a| a.name.as_str()).unwrap_or_default(),
+                "playing": self.playing(),
+                "position_ms": self.audio.status.position().as_millis() as u64,
+            }),
+            None => serde_json::json!({ "playing": false }),
+        };
+        self.account.publish(now);
+    }
+
+    /// The music goes on on another device of the account, from where it is here.
+    pub(super) fn play_on_device(&mut self, id: &str, name: &str) {
+        let tracks: Vec<crate::model::Track> = self.queue.entries.iter().map(|e| e.track.clone()).collect();
+        let Some(index) = self.queue.index.filter(|i| *i < tracks.len()) else {
+            self.toast(crate::tr!("account-nothing-to-send"));
+            return;
+        };
+        // The songs around this one: enough to go on with, and a command the server takes.
+        let start = index.saturating_sub(20);
+        let end = (start + 100).min(tracks.len());
+        self.account.send(id, crate::account::play(&tracks[start..end], index - start, self.audio.status.position()));
+        if self.playing() {
+            self.toggle_here();
+        }
+        self.toast(crate::tr!("account-playing-on", name = name));
+    }
+
     /// Mirror playback to a Stream Deck plugin, and keep the socket open only while the
     /// setting is on. Cheap every frame: clients are told only when the snapshot changes.
     pub(super) fn sync_remote(&mut self, ctx: &egui::Context) {
