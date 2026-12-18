@@ -108,11 +108,18 @@ public actor PCClient {
     }
 
     private func ask(_ host: String, _ method: String, _ path: String, _ query: [String: String], body: Data?, timeout: Double) async throws -> Data {
-        var url = URLComponents()
-        url.scheme = "http"
-        url.host = host
-        url.port = link.port
-        url.path = path
+        var url: URLComponents
+        if let base = link.base, let on = URLComponents(string: base) {
+            // A server on the internet: HTTPS, under its path.
+            url = on
+            url.path = on.path + path
+        } else {
+            url = URLComponents()
+            url.scheme = "http"
+            url.host = host
+            url.port = link.port
+            url.path = path
+        }
         if !query.isEmpty {
             url.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
             // A plus stays a plus: the computer reads it as a space otherwise.

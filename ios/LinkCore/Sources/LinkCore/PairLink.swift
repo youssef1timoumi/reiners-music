@@ -11,12 +11,30 @@ public struct PairLink: Codable, Equatable, Sendable {
     public var server: Bool?
 
     public var isServer: Bool { server == true }
+    /// A server on the internet: its HTTPS address, as `https://example.com/music`. Only a
+    /// server's link may have one; a computer's is always on the home network.
+    public var base: String?
 
     /// Nil for anything but a code for a computer on the home network: a web page can
     /// open such a link too, and mustn't point the app at a server of its own.
     public init?(_ text: String) {
         guard let parts = URLComponents(string: text), parts.scheme == "reinersmusic", parts.host == "pair" else { return nil }
         func value(_ name: String) -> String? { parts.queryItems?.first { $0.name == name }?.value }
+        guard let key = value("token"), key.count == 64, key.allSatisfy(\.isHexDigit) else { return nil }
+        if value("server") == "1", let text = value("url") {
+            // HTTPS only, a plain host and path: nothing that could point the app elsewhere.
+            guard let url = URLComponents(string: text), url.scheme == "https",
+                  let host = url.host, !host.isEmpty, host.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }),
+                  url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+                  url.path.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "/-_".contains($0)) })
+            else { return nil }
+            self.hosts = [host]
+            self.port = url.port ?? 443
+            self.token = key.lowercased()
+            self.server = true
+            self.base = "https://\(host)\(url.port.map { ":\($0)" } ?? "")\(url.path.hasSuffix("/") ? String(url.path.dropLast()) : url.path)"
+            return
+        }
         let hosts = (value("host") ?? "").split(separator: ",").map(String.init).filter(Self.isLocal)
         guard !hosts.isEmpty,
               let port = value("port").flatMap(Int.init), (1...65535).contains(port),

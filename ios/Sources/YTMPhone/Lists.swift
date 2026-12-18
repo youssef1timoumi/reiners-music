@@ -100,25 +100,38 @@ struct SongRows: View {
     }
 }
 
-/// Shown while the computer can't be reached: what's downloaded still plays.
+/// Offline, or on the server: a small pill at the top, not a bar. A tap says more.
 struct OfflineBanner: View {
     @EnvironmentObject var model: AppModel
+    @State private var more = false
+
+    private var state: (text: String, icon: String, color: Color, detail: String)? {
+        if model.linked, !model.online {
+            return ("Offline", "wifi.slash", .orange, "Your downloads still play. The rest comes back when your computer or server is reachable.")
+        }
+        if model.link != nil, !model.connected, model.serverUp {
+            return ("On your server", "server.rack", .blue, "Your computer is off, so search, playlists and lyrics come from your server. Music plays on this iPhone.")
+        }
+        return nil
+    }
 
     var body: some View {
-        if model.linked, !model.online {
-            Label("Offline: your downloads still play", systemImage: "wifi.slash")
-                .font(.footnote.weight(.semibold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .background(Color.orange.opacity(0.2))
-                .foregroundStyle(.orange)
-        } else if model.link != nil, !model.connected, model.serverUp {
-            Label("Computer off: using your server", systemImage: "server.rack")
-                .font(.footnote.weight(.semibold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .background(Color.blue.opacity(0.18))
-                .foregroundStyle(.blue)
+        if let state {
+            Button { more.toggle() } label: {
+                Label(state.text, systemImage: state.icon)
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(state.color.opacity(0.18), in: Capsule())
+                    .foregroundStyle(state.color)
+            }
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .popover(isPresented: $more) {
+                Text(state.detail).font(.footnote).padding().frame(maxWidth: 280).presentationCompactAdaptation(.popover)
+            }
+            .transition(.opacity)
+            .accessibilityHint(state.detail)
         }
     }
 }

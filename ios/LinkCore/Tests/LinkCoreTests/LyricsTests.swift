@@ -34,6 +34,18 @@ final class ServerLinkTests: XCTestCase {
         XCTAssertFalse(link.isServer)
     }
 
+    func testAServerOnTheInternetIsHTTPSOnly() throws {
+        let link = try XCTUnwrap(PairLink("reinersmusic://pair?url=https%3A%2F%2Freinersbot.space%2Fmusic&token=\(token)&server=1"))
+        XCTAssertTrue(link.isServer)
+        XCTAssertEqual(link.base, "https://reinersbot.space/music")
+        XCTAssertEqual(link.hosts, ["reinersbot.space"])
+        for bad in ["http%3A%2F%2Freinersbot.space%2Fmusic", "https%3A%2F%2Fa%40evil.com%2Fmusic", "https%3A%2F%2Freinersbot.space%2Fmusic%3Fx%3D1", "javascript%3Aalert(1)"] {
+            XCTAssertNil(PairLink("reinersmusic://pair?url=\(bad)&token=\(token)&server=1"), bad)
+        }
+        // A computer's link never takes an internet address.
+        XCTAssertNil(PairLink("reinersmusic://pair?url=https%3A%2F%2Freinersbot.space%2Fmusic&token=\(token)"))
+    }
+
     func testAServerOutsideThePrivateNetworkIsRefused() {
         XCTAssertNil(PairLink("reinersmusic://pair?host=8.8.8.8&port=26541&token=\(token)&server=1"))
     }

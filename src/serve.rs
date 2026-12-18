@@ -104,6 +104,13 @@ fn add_key(file: &Path, name: &str) -> anyhow::Result<()> {
     keys.push(KeyEntry { name: name.to_owned(), hash: phone::hash_key(&key), made });
     phone::write_keys(file, &keys).with_context(|| format!("writing {}", file.display()))?;
 
+    if let Some(url) = public_url() {
+        let link = format!("reinersmusic://pair?url={}&token={key}&server=1", percent(&url));
+        println!("Key for {name} (shown only now; anyone with it can use this server):\n\n  {key}\n");
+        println!("On {name}'s iPhone, scan this with the Camera, or open the link:\n\n  {link}\n");
+        print_qr(&link);
+        return Ok(());
+    }
     let hosts = match std::env::var("REINERS_PUBLIC_HOST") {
         Ok(h) if !h.trim().is_empty() => h.split(',').map(|h| h.trim().to_owned()).collect(),
         _ => phone::server_hosts(),
@@ -136,6 +143,19 @@ fn import_session(dir: &Path, input: impl std::io::Read) -> anyhow::Result<()> {
     anyhow::ensure!(session.save(dir), "couldn't save the sign-in in {}", dir.display());
     println!("Signed in. Restart the server for it to count: docker compose restart");
     Ok(())
+}
+
+/// `REINERS_PUBLIC_URL`: the server's HTTPS address when it's behind a web server on the
+/// internet (`https://example.com/music`), put in pairing links instead of its own addresses.
+fn public_url() -> Option<String> {
+    let url = std::env::var("REINERS_PUBLIC_URL").ok()?;
+    let url = url.trim().trim_end_matches('/');
+    url.starts_with("https://").then(|| url.to_owned())
+}
+
+/// Everything but letters, digits and `-._~` as %XX, for a value in a link.
+fn percent(text: &str) -> String {
+    text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 fn revoke_key(file: &Path, name: &str) -> anyhow::Result<()> {
@@ -260,6 +280,11 @@ mod tests {
         crate::webmusic::Session::forget_here(&to);
         let _ = std::fs::remove_dir_all(&from);
         let _ = std::fs::remove_dir_all(&to);
+    }
+
+    #[test]
+    fn an_internet_address_goes_in_links_encoded() {
+        assert_eq!(percent("https://reinersbot.space/music"), "https%3A%2F%2Freinersbot.space%2Fmusic");
     }
 
     #[test]
