@@ -72,16 +72,21 @@ impl App {
     /// YouTube Music goes on listing it without them. With [`Duplicates::Ask`], YouTube
     /// Music adds none if it has some already, and the listener is asked (issue #339).
     pub(super) fn add_to_playlist(&mut self, playlist_id: String, tracks: &[Track], duplicates: Duplicates) {
-        self.lists.added(&playlist_id, tracks);
-        self.sync_card_count(&playlist_id);
+        self.show_added(&playlist_id, tracks);
+        self.backend.request(Req::AddToPlaylist { playlist_id, tracks: tracks.to_vec(), duplicates });
+    }
+
+    /// Songs put in a playlist show in it here, and are downloaded if it's kept so.
+    pub(super) fn show_added(&mut self, playlist_id: &str, tracks: &[Track]) {
+        self.lists.added(playlist_id, tracks);
+        self.sync_card_count(playlist_id);
         // Kept downloaded: they're downloaded at once, as liked songs are. Turned on and not
         // checked yet, they join its first check, which a check of these alone would end.
-        if self.kept_asking.contains(&playlist_id) && !self.kept_pending.contains_key(&playlist_id) {
-            self.kept_followup.entry(playlist_id.clone()).or_default().extend_from_slice(tracks);
+        if self.kept_asking.contains(playlist_id) && !self.kept_pending.contains_key(playlist_id) {
+            self.kept_followup.entry(playlist_id.to_owned()).or_default().extend_from_slice(tracks);
         } else {
-            self.download_kept(&playlist_id, tracks);
+            self.download_kept(playlist_id, tracks);
         }
-        self.backend.request(Req::AddToPlaylist { playlist_id, tracks: tracks.to_vec(), duplicates });
     }
 
     /// A song unticked in the Add to playlist dialog: out of playlist `id` at once, and

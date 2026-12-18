@@ -41,6 +41,7 @@ struct RootView: View {
                  : "Only link if you just scanned this code from Reiner's Music on your own computer (\(link.hosts.first ?? "")).")
         }
         .problems(model, shown: !showPlayer)
+        .addsToPlaylists(model, shown: !showPlayer)
         // What was just put in the queue, for a moment.
         .overlay(alignment: .top) {
             if let text = model.added {

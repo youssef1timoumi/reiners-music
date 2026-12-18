@@ -76,6 +76,40 @@ public actor PCClient {
     public func search(_ text: String) async throws -> [Song] { try await get("/v1/search", ["q": text]) }
     public func list(_ card: ListCard) async throws -> SongList { try await get("/v1/list", ["kind": card.kind, "id": card.id]) }
 
+    // MARK: Playlists
+
+    /// A new private playlist on the computer's account.
+    public func makePlaylist(_ title: String, songs: [Song]) async throws {
+        struct New: Encodable { var title: String; var songs: [Song] }
+        _ = try await change("", JSONEncoder().encode(New(title: title, songs: songs)))
+    }
+
+    /// False when some are in it already, and none were added; `again` adds them anyway.
+    public func add(_ songs: [Song], to list: String, again: Bool) async throws -> Bool {
+        struct Add: Encodable { var songs: [Song]; var again: Bool }
+        struct Done: Decodable { var duplicates: Bool? }
+        let data = try await change("/\(Self.safe(list))/add", JSONEncoder().encode(Add(songs: songs, again: again)))
+        return try JSONDecoder().decode(Done.self, from: data).duplicates != true
+    }
+
+    /// Without its `entry`, the song goes wherever it is in the playlist.
+    public func remove(_ song: Song, entry: String?, from list: String) async throws {
+        struct Remove: Encodable { var id: String; var entry: String? }
+        _ = try await change("/\(Self.safe(list))/remove", JSONEncoder().encode(Remove(id: song.id, entry: entry)))
+    }
+
+    private func change(_ path: String, _ body: Data) async throws -> Data {
+        do {
+            return try await ask("POST", "/v1/playlists" + path, body: body, timeout: 30)
+        } catch LinkError.refused("no such thing") {
+            throw LinkError.refused("Update Reiner's Music on your computer to change playlists from here.")
+        }
+    }
+
+    private static func safe(_ id: String) -> String {
+        id.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+    }
+
     /// The song's .m4a.
     public func song(_ id: String) async throws -> Data {
         let data = try await ask("GET", "/v1/song/\(id)", timeout: 120)

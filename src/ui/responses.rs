@@ -203,6 +203,44 @@ impl App {
             Phone::Jump(i) if i < self.queue.entries.len() => self.apply(Action::QueueJump(i)),
             Phone::Jump(_) => {}
             Phone::Play { tracks, index, at } => self.play_from_phone(tracks, index, at),
+            Phone::List(change) => self.on_phone_list(change),
+        }
+    }
+
+    /// A playlist changed from the phone, which YouTube Music took: it shows here as one
+    /// changed here does, even while YouTube Music goes on listing it as it was.
+    fn on_phone_list(&mut self, change: crate::phone_lists::Change) {
+        use crate::phone_lists::Change;
+        match change {
+            Change::Created { songs } => {
+                self.request_library();
+                self.toast(match songs {
+                    0 => crate::tr!("status-playlist-created").to_owned(),
+                    n => crate::tr!("status-new-playlist-tracks", count = n),
+                });
+            }
+            Change::Added { id, tracks } => {
+                self.show_added(&id, &tracks);
+                let ids: Vec<String> = tracks.into_iter().map(|t| t.id).collect();
+                self.lists.edits.confirm_add(&id, &ids);
+                self.on_playlist_changed(id, PlaylistChange::Added);
+            }
+            Change::Removed { id, items } => {
+                if let Some(c) = self.lists.collection_mut(&id) {
+                    let rows: Vec<usize> = (0..c.tracks.len())
+                        .filter(|&i| items.iter().any(|(v, entry)| *v == c.tracks[i].id && (entry.is_empty() || c.set_ids.get(i).is_some_and(|s| s.as_ref() == Some(entry)))))
+                        .collect();
+                    c.remove_rows(&rows);
+                }
+                // Picks are by row number.
+                if self.page_list() == Some(id.as_str()) {
+                    self.selection.clear();
+                }
+                self.lists.edits.remove(&id, &items);
+                self.sync_card_count(&id);
+                self.on_playlist_changed(id, PlaylistChange::Removed);
+                self.toast(crate::tr!("status-removed-playlist"));
+            }
         }
     }
 

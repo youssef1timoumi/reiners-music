@@ -21,6 +21,9 @@
 //! | `GET /v1/search?q=` | songs |
 //! | `GET /v1/library` | liked songs, playlists, albums |
 //! | `GET /v1/list?kind=&id=` | an album's or playlist's songs |
+//! | `POST /v1/playlists` | makes a playlist, with songs or none (see `phone_lists`) |
+//! | `POST /v1/playlists/<id>/add` | adds songs to one of the account's own |
+//! | `POST /v1/playlists/<id>/remove` | takes a song out of one |
 //! | `GET /v1/downloads` | songs downloaded here |
 //! | `GET /v1/lyrics?id=&title=&artist=&album=&duration=` | the song's lyrics, from the source picked here, timed when they are |
 //! | `GET /v1/offline` | playlists kept downloaded here, and albums and playlists downloaded into folders of their own, with their songs |
@@ -44,8 +47,10 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, oneshot};
 
 use crate::backend::Backend;
+use crate::phone_lists::{self, Change};
 use crate::model::{Card, Link, Target, Thumb, Track};
 use crate::remote;
+use crate::ytm::Duplicates;
 
 pub const PORT: u16 = 26541;
 
@@ -102,6 +107,11 @@ impl Song {
             ..Default::default()
         }
     }
+
+    /// One sent from a phone. Only pictures of the web's: never a file or another scheme.
+    pub(crate) fn checked_track(self) -> Track {
+        Song { cover: self.cover.filter(|c| c.starts_with("https://")), ..self }.into_track()
+    }
 }
 
 /// What plays here.
@@ -137,6 +147,8 @@ pub enum Cmd {
     /// A song of the whole queue.
     Jump(usize),
     Play { tracks: Vec<Track>, index: usize, at: Duration },
+    /// The phone changed a playlist: YouTube Music has it, and it's to show here.
+    List(Change),
 }
 
 struct Inner {
@@ -155,6 +167,8 @@ struct Inner {
     handoff: AtomicU64,
     /// On a server: the people let in, each by their own key. None on a computer.
     keys: Option<Keys>,
+    /// Playlists changed from the phone lately.
+    edits: Mutex<phone_lists::Edits>,
     /// On a server: Google accounts and their devices (see `accounts`).
     accounts: Option<Arc<crate::accounts::Accounts>>,
     /// Where it listens.
@@ -190,6 +204,7 @@ impl Phone {
             asks: Default::default(),
             handoff: AtomicU64::new(0),
             keys: None,
+            edits: Default::default(),
             accounts: None,
             addr: SocketAddr::from((Ipv4Addr::UNSPECIFIED, PORT)),
         };
@@ -794,7 +809,8 @@ async fn answer(req: &Request, inner: &Inner) -> anyhow::Result<Answer> {
             None => Answer::error("400 Bad Request", "nothing to search for"),
         },
         ("GET", "/v1/library") => {
-            let (playlists, albums) = backend.phone_library().await?;
+            let (mut playlists, albums) = backend.phone_library().await?;
+            inner.edits.lock().unwrap().apply_library(backend.api().epoch(), &mut playlists);
             Answer::json(&json!({ "playlists": cards(&playlists), "albums": cards(&albums) }))
         }
         ("GET", "/v1/list") => {
@@ -807,12 +823,29 @@ async fn answer(req: &Request, inner: &Inner) -> anyhow::Result<Answer> {
             };
             match target {
                 Some(target) => {
-                    let (title, tracks) = backend.phone_list(&target).await?;
-                    Answer::json(&json!({ "title": title, "songs": songs(&tracks) }))
+                    let mut c = backend.phone_list(&target).await?;
+                    inner.edits.lock().unwrap().apply(backend.api().epoch(), &mut c);
+                    // Each song's entry, to take that one out; a server changes nothing.
+                    let owned = !server && c.owned && phone_lists::is_own_list_id(&c.id);
+                    Answer::json(&json!({ "title": c.title, "songs": songs(&c.tracks), "owned": owned, "entries": if owned { c.set_ids } else { Vec::new() } }))
                 }
                 None => Answer::error("400 Bad Request", "no such list"),
             }
         }
+        // A server's sign-in, if it has one, is a spare account: not where these belong.
+        ("POST", path) if server && path.starts_with("/v1/playlists") => Answer::error("409 Conflict", "playlists are changed through your computer"),
+        ("POST", "/v1/playlists") => match phone_lists::parse_new(&req.body) {
+            Some((title, tracks)) => {
+                let ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
+                let epoch = backend.api().epoch();
+                let id = backend.make_playlist(&title, &ids).await?;
+                inner.edits.lock().unwrap().created(epoch, &id, &title, &tracks);
+                tell(inner, Some(Cmd::List(Change::Created { songs: tracks.len() })));
+                Answer::json(&json!({ "id": id, "title": title }))
+            }
+            None => Answer::error("400 Bad Request", "a playlist needs a name"),
+        },
+        ("POST", path) if path.starts_with("/v1/playlists/") => change_list(&path["/v1/playlists/".len()..], &req.body, inner).await?,
         ("GET", "/v1/downloads") => Answer::json(&songs(&tokio::task::spawn_blocking(crate::downloads::all).await?)),
         ("GET", "/v1/lyrics") => match req.arg("id").filter(|id| is_video_id(id)) {
             Some(id) => {
@@ -841,6 +874,40 @@ async fn answer(req: &Request, inner: &Inner) -> anyhow::Result<Answer> {
     })
 }
 
+/// Songs into a playlist of the account's own, or one out: `what` is `<id>/add` or
+/// `<id>/remove`. Adding songs it has already says so (`duplicates`) and adds none.
+async fn change_list(what: &str, body: &[u8], inner: &Inner) -> anyhow::Result<Answer> {
+    let backend = &inner.backend;
+    let epoch = backend.api().epoch();
+    let Some((id, what)) = what.split_once('/').filter(|(id, _)| phone_lists::is_own_list_id(id)) else {
+        return Ok(Answer::error("404 Not Found", "not a playlist of yours"));
+    };
+    Ok(match what {
+        "add" => match phone_lists::parse_add(body) {
+            Some((tracks, again)) => {
+                let ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
+                let duplicates = if again { Duplicates::Add } else { Duplicates::Ask };
+                if !crate::ytm::add_videos(&backend.api(), id, &ids, duplicates).await? {
+                    return Ok(Answer::json(&json!({ "ok": false, "duplicates": true })));
+                }
+                inner.edits.lock().unwrap().added(epoch, id, &tracks);
+                tell(inner, Some(Cmd::List(Change::Added { id: id.to_owned(), tracks })))
+            }
+            None => Answer::error("400 Bad Request", "no songs to add"),
+        },
+        "remove" => match phone_lists::parse_remove(body) {
+            Some((video, entry)) => {
+                let items = vec![(video, entry)];
+                crate::ytm::remove_videos(&backend.api(), id, &items).await?;
+                inner.edits.lock().unwrap().removed(epoch, id, &items[0].0, &items[0].1);
+                tell(inner, Some(Cmd::List(Change::Removed { id: id.to_owned(), items })))
+            }
+            None => Answer::error("400 Bad Request", "no song to take out"),
+        },
+        _ => Answer::error("404 Not Found", "no such thing"),
+    })
+}
+
 fn tell(inner: &Inner, cmd: Option<Cmd>) -> Answer {
     let Some(cmd) = cmd else { return Answer::error("400 Bad Request", "not a command") };
     let _ = inner.cmds.send(cmd);
@@ -848,7 +915,7 @@ fn tell(inner: &Inner, cmd: Option<Cmd>) -> Answer {
     Answer::json(&json!({ "ok": true }))
 }
 
-fn is_video_id(id: &str) -> bool {
+pub(crate) fn is_video_id(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
@@ -875,8 +942,7 @@ pub(crate) fn parse_play(body: &[u8]) -> Option<Cmd> {
     if p.index >= p.songs.len() || !p.songs.iter().all(|s| is_video_id(&s.id)) {
         return None;
     }
-    // Only pictures of the web's: never a file or another scheme.
-    let tracks = p.songs.into_iter().map(|s| Song { cover: s.cover.filter(|c| c.starts_with("https://")), ..s }.into_track()).collect();
+    let tracks = p.songs.into_iter().map(Song::checked_track).collect();
     Some(Cmd::Play { tracks, index: p.index, at: Duration::from_millis(p.position_ms.min(86_400_000)) })
 }
 

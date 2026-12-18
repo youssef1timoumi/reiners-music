@@ -43,3 +43,15 @@ func theRealServerAnswers() async throws {
     wrong.token = String(repeating: "00", count: 32)
     await #expect(throws: LinkError.unlinked) { try await PCClient(link: wrong).state() }
 }
+
+@Test func aPlaylistsEntriesGoWithTheirSongs() throws {
+    var list = try JSONDecoder().decode(SongList.self, from: Data(#"{"title":"A","songs":[{"id":"a","title":"","artist":""},{"id":"b","title":"","artist":""}],"owned":true,"entries":["s1",null]}"#.utf8))
+    #expect(list.entry(0) == "s1")
+    #expect(list.entry(1) == nil)
+    list.remove(at: 0)
+    #expect(list.songs.map(\.id) == ["b"])
+    #expect(list.entries?.count == 1)
+    // An older computer says neither.
+    let old = try JSONDecoder().decode(SongList.self, from: Data(#"{"title":"A","songs":[]}"#.utf8))
+    #expect(old.owned == nil)
+}

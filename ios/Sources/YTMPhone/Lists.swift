@@ -28,6 +28,8 @@ struct SongRow: View {
     @EnvironmentObject var store: SongStore
     let song: Song
     let play: () -> Void
+    /// Takes it out of the playlist it's shown in, when that's one of yours.
+    var remove: (() -> Void)?
 
     /// Offline, a song that isn't on the phone can't play: it's dimmed.
     private var playable: Bool { model.online || store.isHere(song) }
@@ -69,8 +71,10 @@ struct SongRow: View {
             Button { model.playNext([song]) } label: { Label("Play next", systemImage: "text.insert") }.tint(.orange)
             Button { model.addToQueue([song]) } label: { Label("Add to queue", systemImage: "text.append") }.tint(.indigo)
         }
-        .swipeActions {
-            if store.isDownloaded(song) {
+        .swipeActions(allowsFullSwipe: remove == nil) {
+            if let remove {
+                Button(role: .destructive, action: remove) { Label("Remove from playlist", systemImage: "minus.circle") }
+            } else if store.isDownloaded(song) {
                 Button("Remove", role: .destructive) { store.delete(song) }
             } else if !store.isWaiting(song) {
                 Button("Download") { model.download([song]) }.tint(.red)
@@ -79,6 +83,12 @@ struct SongRow: View {
         .contextMenu {
             Button("Play next", systemImage: "text.insert") { model.playNext([song]) }
             Button("Add to queue", systemImage: "text.append") { model.addToQueue([song]) }
+            if !song.id.isEmpty {
+                Button("Add to playlist…", systemImage: "plus.circle") { model.adding = Adding(songs: [song]) }
+            }
+            if let remove {
+                Button("Remove from this playlist", systemImage: "minus.circle", role: .destructive, action: remove)
+            }
             Divider()
             if store.isDownloaded(song) {
                 Button("Remove download", systemImage: "trash", role: .destructive) { store.delete(song) }
@@ -92,10 +102,11 @@ struct SongRow: View {
 struct SongRows: View {
     @EnvironmentObject var model: AppModel
     let songs: [Song]
+    var remove: ((Int) -> Void)?
 
     var body: some View {
         ForEach(Array(songs.enumerated()), id: \.offset) { i, song in
-            SongRow(song: song) { model.play(songs, at: i) }
+            SongRow(song: song, play: { model.play(songs, at: i) }, remove: remove.map { remove in { remove(i) } })
         }
     }
 }
@@ -210,6 +221,7 @@ struct LibraryView: View {
     @State private var onPC: [OfflineList]?
     @State private var failed: String?
     @State private var kind = Kind.playlists
+    @State private var naming = false
     @State private var filter = ""
 
     enum Kind: String, CaseIterable { case playlists = "Playlists", albums = "Albums", onPC = "On PC" }
@@ -258,6 +270,22 @@ struct LibraryView: View {
         .safeAreaInset(edge: .top, spacing: 0) { OfflineBanner() }
         .navigationTitle("Library")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if model.link != nil {
+                Button { naming = true } label: { Image(systemName: "plus") }.accessibilityLabel("New playlist")
+            }
+        }
+        .namesPlaylist($naming) { title in
+            Task {
+                do {
+                    try await model.makePlaylist(title)
+                    kind = .playlists
+                } catch {
+                    model.error = error.localizedDescription
+                }
+            }
+        }
+        .onChange(of: model.listsChanged) { Task { await load() } }
         .task(id: model.link) {
             if library == nil { library = store.remembered("library") }
             if onPC == nil { onPC = store.remembered("pc-lists") }
@@ -312,7 +340,7 @@ struct LibraryView: View {
                 Shortcut(title: "Downloads", icon: "arrow.down", colors: [.red, .orange], count: store.downloaded.count)
             }
             NavigationLink {
-                FetchedSongs(title: "Songs on your computer", key: "pc-downloads") { try await $0.downloads() }
+                FetchedSongs(title: "Songs on your computer", key: "pc-downloads") { SongList(songs: try await $0.downloads()) }
             } label: {
                 Shortcut(title: "On your computer", icon: "desktopcomputer", colors: [.teal, .green])
             }
@@ -342,7 +370,7 @@ struct LibraryView: View {
 
     private func songs(_ card: ListCard) -> some View {
         FetchedSongs(title: card.title, key: "\(card.kind)-\(card.id)", cover: card.cover, subtitle: card.subtitle, card: card) {
-            try await $0.list(card).songs
+            try await $0.list(card)
         }
     }
 
@@ -360,7 +388,7 @@ struct LibraryView: View {
                 ForEach(lists) { list in
                     NavigationLink {
                         FetchedSongs(title: list.title, key: "pc-\(list.id)", cover: list.cover, subtitle: list.subtitle, card: list.card) { pc in
-                            try await pc.offline().first { $0.id == list.id }?.songs ?? list.songs
+                            SongList(songs: try await pc.offline().first { $0.id == list.id }?.songs ?? list.songs)
                         }
                     } label: {
                         ListTile(card: list.card)
@@ -440,15 +468,27 @@ struct FetchedSongs: View {
     var subtitle = ""
     /// The playlist or album these are, to keep as one when downloaded.
     var card: ListCard?
-    let fetch: @Sendable (PCClient) async throws -> [Song]
-    @State private var songs: [Song]?
+    let fetch: @Sendable (PCClient) async throws -> SongList
+    @State private var list: SongList?
+    @State private var adding = false
+    /// Changes made here: a load begun before one is out of date.
+    @State private var edits = 0
+
+    private var songs: [Song]? { list?.songs }
+    /// One of your playlists, with the computer there to change it.
+    private var editable: Bool { list?.owned == true && card != nil && model.connected }
     @State private var failed: String?
 
     var body: some View {
         List {
             header.listRowSeparator(.hidden).listRowBackground(Color.clear)
             if let songs {
-                SongRows(songs: songs)
+                if editable {
+                    Button { adding = true } label: {
+                        Label("Add songs", systemImage: "plus").font(.subheadline.weight(.semibold))
+                    }
+                }
+                SongRows(songs: songs, remove: editable ? { remove($0) } : nil)
             } else if let failed {
                 Text(failed).foregroundStyle(.secondary)
             } else {
@@ -460,8 +500,14 @@ struct FetchedSongs: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
+        .sheet(isPresented: $adding, onDismiss: { Task { await load() } }) {
+            if let card { AddSongs(card: card, there: Set((songs ?? []).map(\.id))) }
+        }
         .task {
-            if songs == nil { songs = card.flatMap { store.savedList($0.id)?.songs } ?? store.remembered(key) }
+            if list == nil {
+                let kept: [Song]? = card.flatMap { store.savedList($0.id)?.songs } ?? store.remembered(key)
+                list = kept.map { SongList(songs: $0) }
+            }
             await load()
         }
     }
@@ -483,6 +529,9 @@ struct FetchedSongs: View {
                 .contextMenu {
                     Button("Play next", systemImage: "text.insert") { model.playNext(songs ?? []) }
                     Button("Add to queue", systemImage: "text.append") { model.addToQueue(songs ?? []) }
+                    if let songs, songs.count <= 200 {
+                        Button("Add to playlist…", systemImage: "plus.circle") { model.adding = Adding(songs: songs) }
+                    }
                 }
                 Button { model.playShuffled(songs ?? []) } label: {
                     Label("Shuffle", systemImage: "shuffle").lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity)
@@ -541,9 +590,12 @@ struct FetchedSongs: View {
 
     private func load() async {
         guard let computer = model.source else { return }
+        let before = edits
         do {
-            let new = try await fetch(computer)
-            songs = new
+            let got = try await fetch(computer)
+            guard before == edits else { return }
+            list = got
+            let new = got.songs
             store.remember(new, as: key)
             failed = nil
             // Every song here already: it's a downloaded playlist.
@@ -559,6 +611,26 @@ struct FetchedSongs: View {
             return
         } catch {
             if songs == nil { failed = error.localizedDescription }
+        }
+    }
+
+    /// Out of the playlist at once, here; back if the computer couldn't do it.
+    private func remove(_ i: Int) {
+        guard let card, let was = list, was.songs.indices.contains(i) else { return }
+        let song = was.songs[i], entry = was.entry(i)
+        edits += 1
+        withAnimation { list?.remove(at: i) }
+        Task {
+            do {
+                try await model.take(song, entry: entry, outOf: card)
+                let left = list?.songs ?? []
+                store.remember(left, as: key)
+                if store.savedList(card.id) != nil { store.keepList(card, songs: left) }
+            } catch {
+                model.error = error.localizedDescription
+                edits += 1
+                await load()
+            }
         }
     }
 }
@@ -735,7 +807,7 @@ struct DownloadsView: View {
         let card = list.card
         return NavigationLink {
             FetchedSongs(title: card.title, key: "\(card.kind)-\(card.id)", cover: card.cover, subtitle: card.subtitle, card: card) {
-                try await $0.list(card).songs
+                try await $0.list(card)
             }
         } label: {
             ListTile(card: card).frame(width: 130)

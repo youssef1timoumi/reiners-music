@@ -73,6 +73,9 @@ public struct ListCard: Codable, Hashable, Identifiable, Sendable {
         self.subtitle = subtitle
         self.cover = cover
     }
+
+    /// One songs can be added to, as far as its id tells (one saved from someone else has the same kind).
+    public var isOwnPlaylist: Bool { kind == "playlist" && id.hasPrefix("PL") }
 }
 
 public struct Library: Codable, Equatable, Sendable {
@@ -83,6 +86,28 @@ public struct Library: Codable, Equatable, Sendable {
 public struct SongList: Codable, Equatable, Sendable {
     public var title: String
     public var songs: [Song]
+    /// The account's own playlist, which can be changed. Older versions of the desktop app don't say.
+    public var owned: Bool?
+    /// Each song's entry in it, to take that one out.
+    public var entries: [String?]?
+
+    public init(title: String = "", songs: [Song], owned: Bool? = nil, entries: [String?]? = nil) {
+        self.title = title
+        self.songs = songs
+        self.owned = owned
+        self.entries = entries
+    }
+
+    public func entry(_ i: Int) -> String? {
+        guard let entries, entries.count == songs.count, entries.indices.contains(i) else { return nil }
+        return entries[i]
+    }
+
+    /// The song at `i` goes, and its entry with it.
+    public mutating func remove(at i: Int) {
+        if let all = entries, all.count == songs.count { entries?.remove(at: i) } else { entries = nil }
+        songs.remove(at: i)
+    }
 }
 
 public enum Command: Equatable, Sendable {

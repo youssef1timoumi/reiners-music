@@ -1804,12 +1804,7 @@ impl Backend {
                     Resp::RatingRemoved { video_id, was_disliked, ok: result.is_ok() }
                 }
                 Req::CreatePlaylist { title, video_ids } => {
-                    let id = match video_ids.as_slice() {
-                        [] => ytm::create_playlist(api, &title, None).await?,
-                        [one] => ytm::create_playlist(api, &title, Some(one)).await?,
-                        many => ytm::create_playlist_with(api, &title, many).await?,
-                    };
-                    note_new_playlist(&self.new_playlists, &id);
+                    let id = self.make_playlist(&title, &video_ids).await?;
                     Resp::PlaylistCreated { id, songs: video_ids.len() }
                 }
                 Req::EditPlaylist { id, title, description, privacy, cover } => {
@@ -2035,9 +2030,26 @@ impl Backend {
         self.lyrics_for(t).await
     }
 
-    /// An album's or playlist's name and songs, for the linked phone.
-    pub async fn phone_list(&self, target: &Target) -> anyhow::Result<(String, Vec<Track>)> {
-        self.tracks_of(target, self.api.account().is_some()).await
+    /// An album or a playlist with all its songs, for the linked phone.
+    pub async fn phone_list(&self, target: &Target) -> anyhow::Result<Collection> {
+        let api = &*self.api;
+        match target {
+            Target::Album(id) => ytm::album(api, id).await,
+            Target::Playlist(id) => load_new_playlist(&self.new_playlists, id, std::time::Duration::from_millis(500), || ytm::playlist(api, id, api.account().is_some(), None)).await,
+            _ => anyhow::bail!("not an album or a playlist"),
+        }
+    }
+
+    /// Makes a private playlist with these songs, if any: its id.
+    pub async fn make_playlist(&self, title: &str, video_ids: &[String]) -> anyhow::Result<String> {
+        let api = &*self.api;
+        let id = match video_ids {
+            [] => ytm::create_playlist(api, title, None).await?,
+            [one] => ytm::create_playlist(api, title, Some(one)).await?,
+            many => ytm::create_playlist_with(api, title, many).await?,
+        };
+        note_new_playlist(&self.new_playlists, &id);
+        Ok(id)
     }
 
     /// A song for the linked phone, as a plain .m4a, which is what iOS plays: the file

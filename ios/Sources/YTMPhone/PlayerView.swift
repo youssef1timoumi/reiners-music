@@ -186,7 +186,8 @@ struct PlayerView: View {
         .padding(.horizontal, 24)
         .padding(.bottom, 16)
         .background { Backdrop(url: model.current?.cover, songID: model.current?.id) }
-        .sheet(isPresented: $showQueue) { QueueView() }
+        .sheet(isPresented: $showQueue) { QueueView().addsToPlaylists(model, shown: showQueue) }
+        .addsToPlaylists(model, shown: !showQueue)
         .sheet(isPresented: $showEffects) { EffectsView().presentationDetents([.medium]) }
         .sheet(isPresented: $showDevices) { DevicesView().presentationDetents([.medium]) }
     }
@@ -199,6 +200,9 @@ struct PlayerView: View {
             }
             Spacer()
             if let song = model.current, !song.id.isEmpty {
+                Button { model.adding = Adding(songs: [song]) } label: { Image(systemName: "plus.circle") }
+                    .font(.title2)
+                    .accessibilityLabel("Add to playlist")
                 DownloadButton(song: song).font(.title2)
             }
         }

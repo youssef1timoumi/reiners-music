@@ -20,6 +20,10 @@ final class AppModel: ObservableObject {
     /// Where the music is on its way to, while it moves.
     @Published private(set) var moving: Output?
     @Published var error: String?
+    /// Songs a playlist is being picked for.
+    @Published var adding: Adding?
+    /// Goes up with each change made to playlists here: what shows them loads again.
+    @Published var listsChanged = 0
     @Published var shuffle = false
     @Published var repeatOne = false
 
