@@ -52,10 +52,36 @@ struct MiniPlayer: View {
             }
             Progress().frame(height: 2).padding(.horizontal, 10)
         }
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.08)))
+        // Tinted by the song's cover, as on the big music apps.
+        .background {
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                Tint(url: model.current?.cover, songID: model.current?.id)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.white.opacity(0.08)))
+        .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
         .padding(.horizontal, 8)
         .padding(.bottom, 6)
+    }
+
+    /// The cover, stretched and blurred to a wash of its colors.
+    private struct Tint: View {
+        @EnvironmentObject var store: SongStore
+        var url: String?
+        var songID: String?
+
+        var body: some View {
+            AsyncImage(url: songID.flatMap { store.cover($0) } ?? url.flatMap { URL(string: $0) }) { image in
+                image.resizable().scaledToFill().blur(radius: 30).saturation(1.4).opacity(0.55)
+            } placeholder: {
+                Color.clear
+            }
+            .overlay(Color.black.opacity(0.25))
+            .allowsHitTesting(false)
+            .animation(.easeInOut(duration: 0.5), value: songID)
+        }
     }
 
     private var strip: Bool { model.output == .computer || model.moving != nil }

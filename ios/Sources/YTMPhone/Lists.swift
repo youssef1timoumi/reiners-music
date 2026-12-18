@@ -223,13 +223,11 @@ struct LibraryView: View {
                 LinkFirst()
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 22) {
+                        Text(greeting).font(.title.bold()).padding(.top, 4)
                         shortcuts
                         if !store.lists.isEmpty { downloadedRow }
-                        Picker("Show", selection: $kind) {
-                            ForEach(Kind.allCases, id: \.self) { Text($0.rawValue) }
-                        }
-                        .pickerStyle(.segmented)
+                        chips
                         if let failed, library == nil {
                             Text(failed).font(.footnote).foregroundStyle(.secondary)
                         }
@@ -259,6 +257,7 @@ struct LibraryView: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) { OfflineBanner() }
         .navigationTitle("Library")
+        .navigationBarTitleDisplayMode(.inline)
         .task(id: model.link) {
             if library == nil { library = store.remembered("library") }
             if onPC == nil { onPC = store.remembered("pc-lists") }
@@ -292,22 +291,53 @@ struct LibraryView: View {
         }
     }
 
-    /// Liked music, downloads and the computer's downloads, side by side.
+    /// Good morning, afternoon or evening, as the hour goes.
+    private var greeting: String {
+        switch Calendar.current.component(.hour, from: Date()) {
+        case 5 ..< 12: "Good morning"
+        case 12 ..< 18: "Good afternoon"
+        default: "Good evening"
+        }
+    }
+
+    /// Liked music, downloads, the computer's songs and the first lists, two by two: the
+    /// quick way back to what's played most.
     private var shortcuts: some View {
-        HStack(spacing: 10) {
+        let quick = Array((library?.playlists ?? []).filter { $0.id != "LM" && $0.id != "VLLM" }.prefix(3))
+        return LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
             NavigationLink { songs(liked) } label: {
-                Shortcut(title: "Liked", icon: "heart.fill", color: .red)
+                Shortcut(title: "Liked music", icon: "heart.fill", colors: [.purple, .blue])
             }
             NavigationLink { DownloadsView() } label: {
-                Shortcut(title: "Downloads", icon: "arrow.down.circle.fill", color: .blue, count: store.downloaded.count)
+                Shortcut(title: "Downloads", icon: "arrow.down", colors: [.red, .orange], count: store.downloaded.count)
             }
             NavigationLink {
                 FetchedSongs(title: "Songs on your computer", key: "pc-downloads") { try await $0.downloads() }
             } label: {
-                Shortcut(title: "PC songs", icon: "desktopcomputer", color: .purple)
+                Shortcut(title: "On your computer", icon: "desktopcomputer", colors: [.teal, .green])
+            }
+            ForEach(quick) { card in
+                NavigationLink { songs(card) } label: { Shortcut(title: card.title, cover: card.cover) }
             }
         }
         .buttonStyle(.plain)
+    }
+
+    /// Playlists, albums or what's on the computer: chips, as on the big music apps.
+    private var chips: some View {
+        HStack(spacing: 8) {
+            ForEach(Kind.allCases, id: \.self) { k in
+                Button { withAnimation(.snappy) { kind = k } } label: {
+                    Text(k.rawValue)
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14).padding(.vertical, 7)
+                        .background(Capsule().fill(kind == k ? Color.red : Color.white.opacity(0.1)))
+                        .foregroundStyle(kind == k ? .white : .primary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(kind == k ? .isSelected : [])
+            }
+        }
     }
 
     private func songs(_ card: ListCard) -> some View {
@@ -364,25 +394,37 @@ struct LibraryView: View {
         }
     }
 
+    /// A quick-access tile: a picture (or a colored icon) on the left, the name beside it.
     private struct Shortcut: View {
         let title: String
-        let icon: String
-        let color: Color
+        var icon: String?
+        var colors: [Color] = []
         var count: Int?
+        var cover: String?
 
         var body: some View {
-            VStack(alignment: .leading, spacing: 10) {
-                Image(systemName: icon).font(.title2).foregroundStyle(color)
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    if let count, count > 0 {
-                        Text("\(count)").font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Group {
+                    if let icon {
+                        LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+                            .overlay(Image(systemName: icon).font(.title3.weight(.bold)).foregroundStyle(.white))
+                    } else {
+                        Cover(url: cover, corner: 0)
                     }
                 }
+                .frame(width: 56, height: 56)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.footnote.weight(.bold)).lineLimit(2).multilineTextAlignment(.leading)
+                    if let count, count > 0 {
+                        Text("\(count) songs").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 0)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(color.opacity(0.15)))
+            .frame(height: 56)
+            .background(Color.white.opacity(0.08))
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .contentShape(Rectangle())
         }
     }
 }
