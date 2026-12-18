@@ -13,6 +13,7 @@
 //! reiners-music --serve add-key <name>      a key for someone, with its link and QR code
 //! reiners-music --serve revoke-key <name>   take it away
 //! reiners-music --serve list-keys           who has one
+//! reiners-music --serve list-accounts       Google accounts signed in, and their devices
 //! reiners-music --serve export-session      (on a computer) a sign-in, moved out to stdout
 //! reiners-music --serve import-session      (on the server) that sign-in, from stdin
 //! ```
@@ -48,6 +49,17 @@ pub fn main(args: &[String]) -> anyhow::Result<()> {
         Some("revoke-key") => revoke_key(&keys, args.get(1).context("revoke-key needs a name")?),
         Some("list-keys") => {
             list_keys(&keys);
+            Ok(())
+        }
+        Some("list-accounts") => {
+            let accounts = crate::accounts::Accounts::open(dir.join("accounts.json"));
+            let all = accounts.summary();
+            if all.is_empty() {
+                println!("No accounts yet.");
+            }
+            for (email, devices) in all {
+                println!("{email}  ({devices} devices)");
+            }
             Ok(())
         }
         Some("export-session") => export_session(&dir),

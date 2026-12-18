@@ -53,6 +53,7 @@ const MAX_HEAD: usize = 16 * 1024;
 const MAX_BODY: usize = 2 * 1024 * 1024;
 /// Connections served at once; more wait.
 const CONNECTIONS: usize = 16;
+const SERVER_CONNECTIONS: usize = 256;
 /// How long a request may take to arrive, and an answer to leave.
 const READ_WAIT: Duration = Duration::from_secs(10);
 const WRITE_WAIT: Duration = Duration::from_secs(120);
@@ -154,6 +155,8 @@ struct Inner {
     handoff: AtomicU64,
     /// On a server: the people let in, each by their own key. None on a computer.
     keys: Option<Keys>,
+    /// On a server: Google accounts and their devices (see `accounts`).
+    accounts: Option<Arc<crate::accounts::Accounts>>,
     /// Where it listens.
     addr: SocketAddr,
 }
@@ -187,6 +190,7 @@ impl Phone {
             asks: Default::default(),
             handoff: AtomicU64::new(0),
             keys: None,
+            accounts: None,
             addr: SocketAddr::from((Ipv4Addr::UNSPECIFIED, PORT)),
         };
         Self { inner: Arc::new(inner), cmds, file, stop: None }
@@ -198,6 +202,7 @@ impl Phone {
         let inner = Arc::get_mut(&mut phone.inner).expect("not shared yet");
         // The computer's one secret is no way in here.
         *inner.token.get_mut().unwrap() = String::new();
+        inner.accounts = Some(Arc::new(crate::accounts::Accounts::open(keys.file.with_file_name("accounts.json"))));
         inner.keys = Some(keys);
         inner.addr = addr;
         phone
@@ -389,14 +394,32 @@ pub fn read_keys(file: &Path) -> Vec<KeyEntry> {
 
 /// Written whole to a copy that then takes the file's place, readable by this user only.
 pub fn write_keys(file: &Path, keys: &[KeyEntry]) -> std::io::Result<()> {
-    let part = file.with_extension("json.part");
-    std::fs::write(&part, serde_json::to_vec_pretty(keys).unwrap_or_default())?;
+    write_private(file, &serde_json::to_vec_pretty(keys).unwrap_or_default()).map_err(std::io::Error::other)
+}
+
+/// Written whole (beside it, then renamed over it), readable by this user only.
+pub fn write_private(file: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    let part = file.with_extension("part");
+    std::fs::write(&part, bytes)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o600))?;
     }
-    std::fs::rename(&part, file)
+    std::fs::rename(&part, file)?;
+    Ok(())
+}
+
+/// A new key: 256 random bits, as 64 hex digits.
+pub fn new_key() -> anyhow::Result<String> {
+    let mut raw = [0u8; 32];
+    getrandom::fill(&mut raw).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
+    Ok(raw.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Two secrets (or their hashes) compared in constant time.
+pub fn same_text(a: &str, b: &str) -> bool {
+    same(a, b)
 }
 
 /// A server's pairing link for one key: `server` tells the phone it's a server.
@@ -472,7 +495,8 @@ fn hosts() -> Vec<String> {
 }
 
 async fn listen(inner: Arc<Inner>) {
-    let slots = Arc::new(Semaphore::new(CONNECTIONS));
+    // A server has devices waiting on their inbox (see `accounts`): room for them all.
+    let slots = Arc::new(Semaphore::new(if inner.accounts.is_some() { SERVER_CONNECTIONS } else { CONNECTIONS }));
     loop {
         match TcpListener::bind(inner.addr).await {
             Ok(listener) => {
@@ -533,6 +557,8 @@ struct Request {
     /// What it says it plays (`X-Phone-Now`).
     now: Option<PhoneNow>,
     body: Vec<u8>,
+    /// On a server, the signed-in device the key is for (see `accounts`).
+    device: Option<crate::accounts::Who>,
 }
 
 impl Request {
@@ -581,6 +607,7 @@ async fn read_head(stream: &mut (impl AsyncRead + Unpin)) -> anyhow::Result<(Req
         phone,
         now,
         body: buf.split_off(end + 4),
+        device: None,
     };
     Ok((req, length))
 }
@@ -608,13 +635,23 @@ impl Answer {
 
 async fn serve(mut stream: TcpStream, inner: &Inner) -> anyhow::Result<()> {
     let (mut req, length) = tokio::time::timeout(READ_WAIT, read_head(&mut stream)).await??;
+    // Signing in with Google is the one thing asked with no key yet.
+    let signing_in = req.method == "POST" && req.path == "/v1/account/google" && inner.accounts.is_some();
     let known = match (&inner.keys, req.token.as_deref()) {
+        _ if signing_in => true,
         (Some(keys), Some(t)) => match keys.who(t) {
             Some(name) => {
                 log::debug!("server: {} {} from {name}", req.method, req.path);
                 true
             }
-            None => false,
+            None => match inner.accounts.as_ref().and_then(|a| a.who(t)) {
+                Some(who) => {
+                    log::debug!("server: {} {} from device {}", req.method, req.path, who.device);
+                    req.device = Some(who);
+                    true
+                }
+                None => false,
+            },
         },
         (None, Some(t)) => same(t, &inner.token.read().unwrap()),
         (_, None) => false,
@@ -648,13 +685,76 @@ async fn serve(mut stream: TcpStream, inner: &Inner) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Accounts on a server: signing in, and devices finding and reaching each other. None
+/// for every other request.
+async fn account_answer(req: &Request, inner: &Inner) -> anyhow::Result<Option<Answer>> {
+    let Some(accounts) = &inner.accounts else { return Ok(None) };
+    let path = req.path.as_str();
+    if req.method == "POST" && path == "/v1/account/google" {
+        if !crate::accounts::Accounts::enabled() {
+            return Ok(Some(Answer::error("404 Not Found", "this server has no accounts: link with its code instead")));
+        }
+        #[derive(Deserialize)]
+        struct SignIn {
+            id_token: String,
+            #[serde(default)]
+            device_name: String,
+            #[serde(default)]
+            device_kind: String,
+        }
+        let Ok(ask) = serde_json::from_slice::<SignIn>(&req.body) else { return Ok(Some(Answer::error("400 Bad Request", "not a sign-in"))) };
+        let claims = match crate::accounts::verify(&inner.backend.http(), &ask.id_token).await {
+            Ok(c) => c,
+            Err(e) => return Ok(Some(Answer::error("401 Unauthorized", &format!("{e:#}")))),
+        };
+        return Ok(Some(match accounts.sign_in(&claims, &ask.device_name, &ask.device_kind) {
+            Ok((key, who)) => {
+                log::info!("signed in: a device of {}", claims.email);
+                Answer::json(&json!({ "key": key, "device": who.device, "email": claims.email, "name": claims.name, "server": server_name() }))
+            }
+            Err(e) => Answer::error("403 Forbidden", &format!("{e:#}")),
+        }));
+    }
+    let is_account_route = path == "/v1/devices" || path == "/v1/presence" || path == "/v1/inbox" || path == "/v1/account/signout" || path.starts_with("/v1/devices/");
+    if !is_account_route {
+        return Ok(None);
+    }
+    let Some(who) = &req.device else {
+        return Ok(Some(Answer::error("403 Forbidden", "sign in with Google for this")));
+    };
+    Ok(Some(match (req.method.as_str(), path) {
+        ("GET", "/v1/devices") => Answer::json(&accounts.devices(who)),
+        ("POST", "/v1/presence") => {
+            accounts.presence(who, &req.body);
+            Answer::json(&json!({ "ok": true }))
+        }
+        ("GET", "/v1/inbox") => {
+            let wait = req.arg("wait").and_then(|w| w.parse::<u64>().ok()).unwrap_or(0).min(25);
+            Answer::json(&accounts.inbox(who, Duration::from_secs(wait)).await)
+        }
+        ("POST", "/v1/account/signout") => {
+            accounts.remove(who, &who.device);
+            Answer::json(&json!({ "ok": true }))
+        }
+        ("POST", p) => match p.strip_prefix("/v1/devices/").and_then(|rest| rest.split_once('/')) {
+            Some((id, "cmd")) if accounts.send(who, id, &req.body) => Answer::json(&json!({ "ok": true })),
+            Some((id, "remove")) if accounts.remove(who, id) => Answer::json(&json!({ "ok": true })),
+            _ => Answer::error("404 Not Found", "no such device on this account"),
+        },
+        _ => Answer::error("404 Not Found", "no such request"),
+    }))
+}
+
 async fn answer(req: &Request, inner: &Inner) -> anyhow::Result<Answer> {
     let backend = &inner.backend;
     let songs = |t: &[Track]| t.iter().map(Song::from).collect::<Vec<_>>();
     let server = inner.keys.is_some();
+    if server && let Some(answer) = account_answer(req, inner).await? {
+        return Ok(answer);
+    }
     Ok(match (req.method.as_str(), req.path.as_str()) {
         // Nothing plays on a server, and nothing of its own is offered.
-        ("GET", "/v1/state") if server => Answer::json(&json!({ "server": true, "computer": server_name(), "playing": false, "title": "", "artist": "" })),
+        ("GET", "/v1/state") if server => Answer::json(&json!({ "server": true, "computer": server_name(), "playing": false, "title": "", "artist": "", "accounts": crate::accounts::Accounts::enabled() })),
         ("POST", "/v1/cmd" | "/v1/play") if server => Answer::error("409 Conflict", "this is a server: it plays nothing"),
         ("GET", "/v1/downloads" | "/v1/offline") if server => Answer::json(&json!([])),
         ("GET", "/v1/state") => {

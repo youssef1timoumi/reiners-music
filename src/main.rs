@@ -50,6 +50,7 @@ mod node;
 mod notify;
 mod open;
 mod opus;
+mod accounts;
 mod carry;
 mod serve;
 mod phone;
