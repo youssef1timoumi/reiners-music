@@ -73,12 +73,18 @@ struct MiniPlayer: View {
         var songID: String?
 
         var body: some View {
-            AsyncImage(url: songID.flatMap { store.cover($0) } ?? url.flatMap { URL(string: $0) }) { image in
-                image.resizable().scaledToFill().blur(radius: 30).saturation(1.4).opacity(0.55)
-            } placeholder: {
-                Color.clear
-            }
-            .overlay(Color.black.opacity(0.25))
+            // The cover fills the player's own frame and no more: scaled to fill
+            // on its own, it would grow to the cover's size and spill out.
+            Color.clear
+                .overlay {
+                    AsyncImage(url: songID.flatMap { store.cover($0) } ?? url.flatMap { URL(string: $0) }) { image in
+                        image.resizable().scaledToFill().blur(radius: 30).saturation(1.4).opacity(0.55)
+                    } placeholder: {
+                        Color.clear
+                    }
+                }
+                .clipped()
+                .overlay(Color.black.opacity(0.25))
             .allowsHitTesting(false)
             .animation(.easeInOut(duration: 0.5), value: songID)
         }
