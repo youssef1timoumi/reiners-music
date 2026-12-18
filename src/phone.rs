@@ -24,6 +24,8 @@
 //! | `POST /v1/playlists` | makes a playlist, with songs or none (see `phone_lists`) |
 //! | `POST /v1/playlists/<id>/add` | adds songs to one of the account's own |
 //! | `POST /v1/playlists/<id>/remove` | takes a song out of one |
+//! | `POST /v1/playlists/<id>/rename`, `/delete` | gives one a new name, or deletes it |
+//! | `GET /v1/outputs` | where this computer can play: its sound cards, and speakers on the network; `{"cmd":"output"}` picks one |
 //! | `GET /v1/downloads` | songs downloaded here |
 //! | `GET /v1/lyrics?id=&title=&artist=&album=&duration=` | the song's lyrics, from the source picked here, timed when they are |
 //! | `GET /v1/offline` | playlists kept downloaded here, and albums and playlists downloaded into folders of their own, with their songs |
@@ -125,6 +127,8 @@ pub struct State {
     pub index: Option<usize>,
     /// How many songs of the whole queue come before `queue`'s first.
     pub offset: usize,
+    /// Where the music plays here (`Destination::key`).
+    pub output: String,
 }
 
 /// Songs sent here from the phone.
@@ -147,6 +151,8 @@ pub enum Cmd {
     /// A song of the whole queue.
     Jump(usize),
     Play { tracks: Vec<Track>, index: usize, at: Duration },
+    /// Where this computer plays, as `Destination::key` saves it.
+    Output(String),
     /// The phone changed a playlist: YouTube Music has it, and it's to show here.
     List(Change),
 }
@@ -165,6 +171,9 @@ struct Inner {
     asks: Mutex<Asks>,
     /// Goes up each time the music is sent to the phone: the phone takes it when it sees it go up.
     handoff: AtomicU64,
+    /// The music was taken back from the phone: until it says it stopped, or until then,
+    /// what it says it plays doesn't count.
+    released: Mutex<Option<Instant>>,
     /// On a server: the people let in, each by their own key. None on a computer.
     keys: Option<Keys>,
     /// Playlists changed from the phone lately.
@@ -180,6 +189,9 @@ type Asks = (u64, Vec<(u64, &'static str, Option<f64>)>);
 
 /// How long since it last asked a phone is taken to have the app open. It asks every few seconds.
 const NEARBY: Duration = Duration::from_secs(12);
+
+/// How long the phone may go on saying it plays what it gave back.
+const GAVE_WAIT: Duration = Duration::from_secs(15);
 
 pub struct Phone {
     inner: Arc<Inner>,
@@ -203,6 +215,7 @@ impl Phone {
             seen: Default::default(),
             asks: Default::default(),
             handoff: AtomicU64::new(0),
+            released: Default::default(),
             keys: None,
             edits: Default::default(),
             accounts: None,
@@ -307,8 +320,42 @@ impl Phone {
         if !self.is_running() {
             return None;
         }
+        if self.is_released() {
+            return None;
+        }
         let seen = self.inner.seen.lock().unwrap();
         seen.as_ref().filter(|(_, at, _)| at.elapsed() < NEARBY).and_then(|(.., now)| now.clone()).filter(|now| now.here)
+    }
+
+    fn is_released(&self) -> bool {
+        self.inner.released.lock().unwrap().is_some_and(|until| Instant::now() < until)
+    }
+
+    /// What the phone played when it was last heard, if it went silent (its app closed)
+    /// while the music was there.
+    pub fn left_playing(&self) -> Option<PhoneNow> {
+        if !self.is_running() || self.is_released() {
+            return None;
+        }
+        let seen = self.inner.seen.lock().unwrap();
+        seen.as_ref().filter(|(_, at, _)| at.elapsed() >= NEARBY).and_then(|(.., now)| now.clone()).filter(|now| now.here && !now.id.is_empty())
+    }
+
+    /// The music the phone gave plays here now: what it said before that is out of date.
+    pub fn gave(&self) {
+        *self.inner.released.lock().unwrap() = Some(Instant::now() + GAVE_WAIT);
+    }
+
+    /// The music goes on here though the phone didn't answer. If it wakes up, it pauses,
+    /// rather than giving back what it has by then.
+    ///
+    /// What it was playing when last heard.
+    pub fn take_back(&self) -> Option<PhoneNow> {
+        self.inner.asks.lock().unwrap().1.retain(|(_, cmd, _)| *cmd != "give");
+        self.ask("release", None);
+        *self.inner.released.lock().unwrap() = Some(Instant::now() + Duration::from_secs(24 * 3600));
+        let seen = self.inner.seen.lock().unwrap();
+        seen.as_ref().and_then(|(.., now)| now.clone()).filter(|now| now.here && !now.id.is_empty())
     }
 
     /// Asks the phone to `toggle`, go to the `next` or `prev` song, `seek` to `value`
@@ -324,6 +371,7 @@ impl Phone {
 
     /// The music goes on on the phone, from where it is: the phone takes it and pauses it here.
     pub fn hand_off(&self) {
+        *self.inner.released.lock().unwrap() = None;
         self.inner.handoff.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -334,17 +382,26 @@ pub struct PhoneNow {
     /// The music plays on the phone (or is on its way there), not here.
     pub here: bool,
     pub id: String,
+    pub title: String,
+    pub artist: String,
     pub position: Duration,
     pub playing: bool,
 }
 
 impl PhoneNow {
+    /// The song it plays.
+    pub fn track(&self) -> Track {
+        Song { id: self.id.clone(), title: self.title.clone(), artist: self.artist.clone(), album: None, duration: None, cover: None }.into_track()
+    }
+
     fn parse(text: &str) -> Option<Self> {
         let mut now = Self::default();
         for (k, v) in url::form_urlencoded::parse(text.as_bytes()) {
             match &*k {
                 "out" => now.here = v == "phone",
                 "id" if is_video_id(&v) => now.id = v.into_owned(),
+                "title" => now.title = said(&v),
+                "artist" => now.artist = said(&v),
                 "pos" => now.position = Duration::from_millis(v.parse::<u64>().ok()?.min(86_400_000)),
                 "play" => now.playing = v == "1",
                 _ => {}
@@ -354,7 +411,11 @@ impl PhoneNow {
     }
 }
 
-/// This computer's name, as the phone shows it.
+/// A song's title or artist as the phone gives it, for showing.
+fn said(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).take(200).collect()
+}
+
 /// What a server calls itself to phones: `REINERS_SERVER_NAME`, else a plain name.
 fn server_name() -> String {
     std::env::var("REINERS_SERVER_NAME").ok().and_then(|n| phone_name(&n)).unwrap_or_else(|| "Reiner's Music server".to_owned())
@@ -672,8 +733,12 @@ async fn serve(mut stream: TcpStream, inner: &Inner) -> anyhow::Result<()> {
         (_, None) => false,
     };
     if known && inner.keys.is_none() {
-        let name = req.phone.take().unwrap_or_else(|| "iPhone".to_owned());
-        *inner.seen.lock().unwrap() = Some((name, Instant::now(), req.now.take()));
+        let name = req.phone.take().unwrap_or_else(|| "Phone".to_owned());
+        let now = req.now.take();
+        if now.as_ref().is_some_and(|n| !n.here) {
+            *inner.released.lock().unwrap() = None;
+        }
+        *inner.seen.lock().unwrap() = Some((name, Instant::now(), now));
     }
     let answer = if !known {
         Answer::error("401 Unauthorized", "link this phone again")
@@ -790,7 +855,7 @@ async fn answer(req: &Request, inner: &Inner) -> anyhow::Result<Answer> {
         // Nothing plays on a server, and nothing of its own is offered.
         ("GET", "/v1/state") if server => Answer::json(&json!({ "server": true, "computer": server_name(), "playing": false, "title": "", "artist": "", "accounts": crate::accounts::Accounts::enabled() })),
         ("POST", "/v1/cmd" | "/v1/play") if server => Answer::error("409 Conflict", "this is a server: it plays nothing"),
-        ("GET", "/v1/downloads" | "/v1/offline") if server => Answer::json(&json!([])),
+        ("GET", "/v1/downloads" | "/v1/offline" | "/v1/outputs") if server => Answer::json(&json!([])),
         ("GET", "/v1/state") => {
             let mut state = serde_json::to_value(&*inner.state.read().unwrap())?;
             state["computer"] = computer_name().into();
@@ -834,6 +899,10 @@ async fn answer(req: &Request, inner: &Inner) -> anyhow::Result<Answer> {
         }
         // A server's sign-in, if it has one, is a spare account: not where these belong.
         ("POST", path) if server && path.starts_with("/v1/playlists") => Answer::error("409 Conflict", "playlists are changed through your computer"),
+        ("GET", "/v1/outputs") => {
+            let current = inner.state.read().unwrap().output.clone();
+            Answer::json(&json!({ "outputs": tokio::task::spawn_blocking(outputs).await?, "current": current }))
+        }
         ("POST", "/v1/playlists") => match phone_lists::parse_new(&req.body) {
             Some((title, tracks)) => {
                 let ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
@@ -874,8 +943,26 @@ async fn answer(req: &Request, inner: &Inner) -> anyhow::Result<Answer> {
     })
 }
 
-/// Songs into a playlist of the account's own, or one out: `what` is `<id>/add` or
-/// `<id>/remove`. Adding songs it has already says so (`duplicates`) and adds none.
+/// Where this computer can play, as "Play on" here lists it. Speakers on the network only
+/// when Settings lets them be looked for; they turn up as they answer. Asks the system.
+fn outputs() -> Vec<Value> {
+    use crate::destination::{self, Destination, Kind};
+    let item = |to: Destination, name: &str, kind: &str| json!({ "id": to.key(), "name": name, "kind": kind });
+    let mut all = vec![item(Destination::Local(None), crate::tr!("phone-output-default"), "default")];
+    all.extend(crate::audio::output_devices(None).into_iter().map(|d| item(Destination::Local(Some(d.id)), &d.name, "card")));
+    destination::discover();
+    all.extend(destination::receivers().iter().map(|r| {
+        let kind = match r.best() {
+            Kind::AirPlay => "airplay",
+            Kind::Chromecast => "chromecast",
+        };
+        item(Destination::speaker(r), &r.name, kind)
+    }));
+    all
+}
+
+/// Changes a playlist of the account's own: `what` is its id, then `/add`, `/remove`,
+/// `/rename` or `/delete`. Adding songs it has already says so (`duplicates`) and adds none.
 async fn change_list(what: &str, body: &[u8], inner: &Inner) -> anyhow::Result<Answer> {
     let backend = &inner.backend;
     let epoch = backend.api().epoch();
@@ -904,6 +991,19 @@ async fn change_list(what: &str, body: &[u8], inner: &Inner) -> anyhow::Result<A
             }
             None => Answer::error("400 Bad Request", "no song to take out"),
         },
+        "rename" => match phone_lists::parse_title(body) {
+            Some(title) => {
+                crate::ytm::rename_playlist(&backend.api(), id, &title).await?;
+                inner.edits.lock().unwrap().renamed(epoch, id, &title);
+                tell(inner, Some(Cmd::List(Change::Renamed { id: id.to_owned(), title })))
+            }
+            None => Answer::error("400 Bad Request", "a playlist needs a name"),
+        },
+        "delete" => {
+            crate::ytm::delete_playlist(&backend.api(), id).await?;
+            inner.edits.lock().unwrap().deleted(epoch, id);
+            tell(inner, Some(Cmd::List(Change::Deleted { id: id.to_owned() })))
+        }
         _ => Answer::error("404 Not Found", "no such thing"),
     })
 }
@@ -933,6 +1033,7 @@ pub(crate) fn parse_cmd(text: &str) -> Option<Cmd> {
             Cmd::Seek(s as f32)
         }
         "jump" => Cmd::Jump(value?.as_u64()?.try_into().ok()?),
+        "output" => Cmd::Output(value?.as_str().filter(|s| s.len() <= 512)?.to_owned()),
         _ => return None,
     })
 }
@@ -1091,8 +1192,8 @@ mod tests {
 
     #[test]
     fn what_the_phone_plays_is_read() {
-        let now = PhoneNow::parse("out=phone&id=aaaaaaaaaaa&pos=61500&play=1").unwrap();
-        assert_eq!(now, PhoneNow { here: true, id: "aaaaaaaaaaa".into(), position: Duration::from_millis(61_500), playing: true });
+        let now = PhoneNow::parse("out=phone&id=aaaaaaaaaaa&title=One%20%2B%20one&artist=Her%0A&pos=61500&play=1").unwrap();
+        assert_eq!(now, PhoneNow { here: true, id: "aaaaaaaaaaa".into(), title: "One + one".into(), artist: "Her".into(), position: Duration::from_millis(61_500), playing: true });
         assert!(!PhoneNow::parse("out=computer").unwrap().here);
         assert_eq!(PhoneNow::parse("out=phone&id=../etc").unwrap().id, "");
         assert_eq!(PhoneNow::parse("pos=lots"), None);

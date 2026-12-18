@@ -23,6 +23,8 @@ pub enum Change {
     Added { id: String, tracks: Vec<Track> },
     /// `(videoId, setVideoId)` each, the second empty when the song has no known entry.
     Removed { id: String, items: Vec<(String, String)> },
+    Renamed { id: String, title: String },
+    Deleted { id: String },
 }
 
 #[derive(Deserialize)]
@@ -56,6 +58,11 @@ fn tracks(songs: Vec<Song>) -> Option<Vec<Track>> {
     (songs.len() <= MAX_SONGS && songs.iter().all(|s| is_video_id(&s.id))).then(|| songs.into_iter().map(Song::checked_track).collect())
 }
 
+/// A playlist's new name.
+pub fn parse_title(body: &[u8]) -> Option<String> {
+    parse_new(body).map(|(title, _)| title)
+}
+
 /// A new playlist's name and songs. YouTube Music refuses names with `<` or `>`.
 pub fn parse_new(body: &[u8]) -> Option<(String, Vec<Track>)> {
     let new: NewList = serde_json::from_slice(body).ok()?;
@@ -83,6 +90,8 @@ enum Edit {
     Created(Card),
     Added(Track),
     Removed(String, String),
+    Renamed(String),
+    Deleted,
 }
 
 /// The phone's changes of the last minutes.
@@ -126,6 +135,18 @@ impl Edits {
         self.edits.push((id.to_owned(), Instant::now(), Edit::Removed(video.to_owned(), entry.to_owned())));
     }
 
+    pub fn renamed(&mut self, epoch: u64, id: &str, title: &str) {
+        self.fresh(epoch);
+        self.edits.retain(|(l, _, e)| !(l == id && matches!(e, Edit::Renamed(_))));
+        self.edits.push((id.to_owned(), Instant::now(), Edit::Renamed(title.to_owned())));
+    }
+
+    pub fn deleted(&mut self, epoch: u64, id: &str) {
+        self.fresh(epoch);
+        self.edits.retain(|(l, ..)| l != id);
+        self.edits.push((id.to_owned(), Instant::now(), Edit::Deleted));
+    }
+
     /// A playlist as YouTube Music lists it, made what it is after the changes.
     pub fn apply(&mut self, epoch: u64, c: &mut Collection) {
         self.fresh(epoch);
@@ -135,7 +156,8 @@ impl Edits {
         for (list, _, e) in &self.edits {
             match e {
                 _ if *list != c.id => {}
-                Edit::Created(_) => {}
+                Edit::Created(_) | Edit::Deleted => {}
+                Edit::Renamed(title) => c.title.clone_from(title),
                 Edit::Added(t) => {
                     c.set_ids.resize(c.tracks.len(), None);
                     c.tracks.push(t.clone());
@@ -149,7 +171,8 @@ impl Edits {
         }
     }
 
-    /// Playlists made a moment ago that the library doesn't list yet, first.
+    /// The library's playlists after the changes: ones made a moment ago that it doesn't
+    /// list yet come first, and deleted ones go.
     pub fn apply_library(&mut self, epoch: u64, playlists: &mut Vec<Card>) {
         self.fresh(epoch);
         for (_, _, e) in &self.edits {
@@ -157,6 +180,14 @@ impl Edits {
                 && !playlists.iter().any(|c| c.target == card.target)
             {
                 playlists.insert(0, card.clone());
+            }
+        }
+        for (id, _, e) in &self.edits {
+            let is = |c: &Card| matches!(&c.target, Target::Playlist(p) if p == id);
+            match e {
+                Edit::Deleted => playlists.retain(|c| !is(c)),
+                Edit::Renamed(title) => playlists.iter_mut().filter(|c| is(c)).for_each(|c| c.title.clone_from(title)),
+                _ => {}
             }
         }
     }
@@ -260,5 +291,15 @@ mod tests {
         e.apply_library(1, &mut cards);
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].title, "New");
+        e.renamed(1, "PLx", "Newer");
+        e.apply_library(1, &mut cards);
+        assert_eq!(cards[0].title, "Newer");
+        let mut c = list(&[]);
+        e.apply(1, &mut c);
+        assert_eq!(c.title, "Newer");
+        // The library still lists it for a while: it's gone all the same.
+        e.deleted(1, "PLx");
+        e.apply_library(1, &mut cards);
+        assert!(cards.is_empty());
     }
 }

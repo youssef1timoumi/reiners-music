@@ -37,6 +37,21 @@ extension AppModel {
         listsChanged += 1
         added = "Removed from \(card.title)"
     }
+
+    func rename(_ card: ListCard, to title: String) async throws {
+        try await editor().rename(card.id, to: title)
+        store.renameList(card.id, to: title)
+        listsChanged += 1
+        added = "Renamed to \(title)"
+    }
+
+    /// Gone from the account, and from here; what was downloaded stays in Downloads.
+    func delete(_ card: ListCard) async throws {
+        try await editor().delete(card.id)
+        store.forgetList(card.id)
+        listsChanged += 1
+        added = "Deleted \(card.title)"
+    }
 }
 
 extension View {
@@ -55,6 +70,52 @@ extension View {
             Button("OK") {}
         } message: {
             Text(text.wrappedValue ?? "")
+        }
+    }
+}
+
+extension View {
+    /// Asks for `card`'s new name, or whether to delete it, and does it.
+    func editsPlaylist(renaming: Binding<ListCard?>, deleting: Binding<ListCard?>, renamed: @escaping (String) -> Void = { _ in }, deleted: @escaping () -> Void = {}) -> some View {
+        modifier(EditPlaylist(renaming: renaming, deleting: deleting, renamed: renamed, deleted: deleted))
+    }
+}
+
+private struct EditPlaylist: ViewModifier {
+    @EnvironmentObject var model: AppModel
+    @Binding var renaming: ListCard?
+    @Binding var deleting: ListCard?
+    let renamed: (String) -> Void
+    let deleted: () -> Void
+    @State private var name = ""
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: renaming) { _, card in if let card { name = card.title } }
+            .alert("Rename playlist", isPresented: shown($renaming), presenting: renaming) { card in
+                TextField("Name", text: $name)
+                Button("Save") {
+                    let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !title.isEmpty, title != card.title else { return }
+                    run { try await model.rename(card, to: title); renamed(title) }
+                }
+                Button("Cancel", role: .cancel) {}
+            }
+            .alert("Delete \(deleting?.title ?? "playlist")?", isPresented: shown($deleting), presenting: deleting) { card in
+                Button("Delete", role: .destructive) { run { try await model.delete(card); deleted() } }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("It goes from your YouTube Music account and your computer too, and can't be undone. Songs you downloaded stay on this iPhone.")
+            }
+    }
+
+    private func shown(_ card: Binding<ListCard?>) -> Binding<Bool> {
+        Binding(get: { card.wrappedValue != nil }, set: { if !$0 { card.wrappedValue = nil } })
+    }
+
+    private func run(_ what: @escaping @MainActor () async throws -> Void) {
+        Task {
+            do { try await what() } catch { model.error = error.localizedDescription }
         }
     }
 }

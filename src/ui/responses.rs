@@ -202,7 +202,13 @@ impl App {
             Phone::Seek(s) => self.apply(Action::Seek(s)),
             Phone::Jump(i) if i < self.queue.entries.len() => self.apply(Action::QueueJump(i)),
             Phone::Jump(_) => {}
-            Phone::Play { tracks, index, at } => self.play_from_phone(tracks, index, at),
+            Phone::Play { tracks, index, at } => {
+                // What it gives back, if it was asked to.
+                self.taking_back = None;
+                self.phone.gave();
+                self.play_from_phone(tracks, index, at);
+            }
+            Phone::Output(key) => self.on_phone_output(&key),
             Phone::List(change) => self.on_phone_list(change),
         }
     }
@@ -241,6 +247,42 @@ impl App {
                 self.on_playlist_changed(id, PlaylistChange::Removed);
                 self.toast(crate::tr!("status-removed-playlist"));
             }
+            Change::Renamed { id, title } => {
+                if let Some(c) = self.lists.collection_mut(&id) {
+                    c.title.clone_from(&title);
+                }
+                let is = |c: &&mut crate::model::Card| matches!(&c.target, Target::Playlist(p) if *p == id);
+                if let Some(card) = self.playlist_cards().and_then(|cards| cards.iter_mut().find(is)) {
+                    card.title = title;
+                }
+                self.on_playlist_changed(id, PlaylistChange::Updated);
+            }
+            Change::Deleted { id } => {
+                // A song waiting to be taken out of it has nothing to go out of.
+                self.settle_removal(&id);
+                if let Some(cards) = self.playlist_cards() {
+                    cards.retain(|c| !matches!(&c.target, Target::Playlist(p) if *p == id));
+                }
+                self.on_playlist_changed(id, PlaylistChange::Deleted);
+                self.toast(crate::tr!("status-playlist-deleted"));
+            }
+        }
+    }
+
+    /// Where the music plays here, picked on the phone: only somewhere that's there.
+    fn on_phone_output(&mut self, key: &str) {
+        use crate::destination::{self, Destination};
+        let to = Destination::parse(key);
+        let name = match &to {
+            Destination::Local(None) => Some(String::new()),
+            Destination::Local(Some(id)) => {
+                self.output_devices = crate::audio::output_devices(None);
+                self.output_devices.iter().find(|d| d.id == *id).map(|d| d.name.clone())
+            }
+            Destination::Remote { members, .. } => destination::find_all(members).map(|all| all.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ")),
+        };
+        if let Some(name) = name {
+            self.set_destination(to, name);
         }
     }
 

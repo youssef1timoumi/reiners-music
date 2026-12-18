@@ -189,7 +189,7 @@ struct PlayerView: View {
         .sheet(isPresented: $showQueue) { QueueView().addsToPlaylists(model, shown: showQueue) }
         .addsToPlaylists(model, shown: !showQueue)
         .sheet(isPresented: $showEffects) { EffectsView().presentationDetents([.medium]) }
-        .sheet(isPresented: $showDevices) { DevicesView().presentationDetents([.medium]) }
+        .sheet(isPresented: $showDevices) { DevicesView().presentationDetents([.medium, .large]) }
     }
 
     private var title: some View {
@@ -303,9 +303,7 @@ struct DevicesView: View {
                     DeviceCard(output: .phone, name: "This iPhone", icon: "iphone",
                                note: "Plays on this phone, with or without Wi-Fi")
                     if model.link != nil {
-                        DeviceCard(output: .computer, name: model.computerName, icon: "desktopcomputer",
-                                   note: model.connected ? "Reiner's Music on your computer" : "Not reachable: is Reiner's Music open, on the same network?")
-                            .disabled(!model.connected)
+                        ComputerCard()
                     } else {
                         NavigationLink { LinkFirst() } label: {
                             Label("Link your computer", systemImage: "qrcode.viewfinder")
@@ -313,7 +311,7 @@ struct DevicesView: View {
                                 .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.white.opacity(0.06)))
                         }
                     }
-                    ForEach(model.devices) { AccountDeviceRow(device: $0) }
+                    ForEach(model.otherDevices) { AccountDeviceRow(device: $0) }
                     Text("What plays carries on from where it is. In Reiner's Music on your computer, Play on lists this iPhone too while the app is open.")
                         .font(.footnote).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -328,6 +326,64 @@ struct DevicesView: View {
         // Closes once the music has got where it was sent.
         .onChange(of: model.moving) { was, now in
             if was != nil, now == nil, model.error == nil { dismiss() }
+        }
+    }
+}
+
+/// The linked computer by its name, and under it everything it can play on.
+struct ComputerCard: View {
+    @EnvironmentObject var model: AppModel
+
+    private var rows: [Outputs.Output] { model.connected ? model.outputs?.outputs ?? [] : [] }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            DeviceCard(output: .computer, name: model.computerName, icon: "desktopcomputer",
+                       note: model.connected ? "Reiner's Music on your computer" : "Not reachable: is Reiner's Music open, on the same network?")
+                .disabled(!model.connected)
+            if !rows.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(rows) { out in
+                        if out != rows.first { Divider().padding(.leading, 52) }
+                        row(out)
+                    }
+                }
+                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.white.opacity(0.06)))
+                .padding(.leading, 22)
+            }
+        }
+        .task(id: model.connected) {
+            while !Task.isCancelled {
+                await model.loadOutputs()
+                try? await Task.sleep(for: .seconds(4))
+            }
+        }
+    }
+
+    private func row(_ out: Outputs.Output) -> some View {
+        let picked = model.outputs?.current == out.id
+        let on = picked && model.output == .computer
+        return Button { model.playOnComputer(out) } label: {
+            HStack(spacing: 14) {
+                Image(systemName: icon(out.kind)).frame(width: 24)
+                Text(out.name).font(.subheadline.weight(on ? .semibold : .regular)).lineLimit(2).multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                if picked { Image(systemName: "checkmark").font(.subheadline.weight(.bold)) }
+            }
+            .foregroundStyle(on ? Color.red : .primary)
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(picked ? .isSelected : [])
+    }
+
+    private func icon(_ kind: String) -> String {
+        switch kind {
+        case "airplay": "airplayaudio"
+        case "chromecast": "tv"
+        case "default": "speaker.wave.2"
+        default: "hifispeaker"
         }
     }
 }

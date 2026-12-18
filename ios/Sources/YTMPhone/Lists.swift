@@ -162,7 +162,7 @@ struct LinkFirst: View {
                 SignInCard()
                 VStack(spacing: 6) {
                     Label("Or link with a code", systemImage: "qrcode.viewfinder").font(.footnote.weight(.semibold))
-                    Text("In Reiner's Music on your computer, open Settings › Connections, turn on iPhone link, and scan the code with the Camera app.")
+                    Text("In Reiner's Music on your computer, open Settings › Connections, turn on Phone link, and scan the code with the Camera app.")
                         .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
             }
@@ -222,6 +222,8 @@ struct LibraryView: View {
     @State private var failed: String?
     @State private var kind = Kind.playlists
     @State private var naming = false
+    @State private var renaming: ListCard?
+    @State private var deleting: ListCard?
     @State private var filter = ""
 
     enum Kind: String, CaseIterable { case playlists = "Playlists", albums = "Albums", onPC = "On PC" }
@@ -250,6 +252,12 @@ struct LibraryView: View {
                                 ForEach(shown) { card in
                                     NavigationLink { songs(card) } label: { ListTile(card: card) }
                                         .buttonStyle(.plain)
+                                        .contextMenu {
+                                            if card.isOwnPlaylist {
+                                                Button("Rename", systemImage: "pencil") { renaming = card }
+                                                Button("Delete", systemImage: "trash", role: .destructive) { deleting = card }
+                                            }
+                                        }
                                 }
                             }
                             if shown.isEmpty {
@@ -285,6 +293,7 @@ struct LibraryView: View {
                 }
             }
         }
+        .editsPlaylist(renaming: $renaming, deleting: $deleting)
         .onChange(of: model.listsChanged) { Task { await load() } }
         .task(id: model.link) {
             if library == nil { library = store.remembered("library") }
@@ -471,6 +480,11 @@ struct FetchedSongs: View {
     let fetch: @Sendable (PCClient) async throws -> SongList
     @State private var list: SongList?
     @State private var adding = false
+    @State private var renaming: ListCard?
+    @State private var deleting: ListCard?
+    /// The name it was given here.
+    @State private var newTitle: String?
+    @Environment(\.dismiss) private var dismiss
     /// Changes made here: a load begun before one is out of date.
     @State private var edits = 0
 
@@ -497,9 +511,25 @@ struct FetchedSongs: View {
         }
         .listStyle(.plain)
         .safeAreaInset(edge: .top, spacing: 0) { OfflineBanner() }
-        .navigationTitle(title)
+        .navigationTitle(newTitle ?? title)
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
+        .toolbar {
+            if editable, var card {
+                Menu {
+                    Button("Add songs", systemImage: "plus") { adding = true }
+                    Button("Rename", systemImage: "pencil") {
+                        card.title = newTitle ?? title
+                        renaming = card
+                    }
+                    Button("Delete playlist", systemImage: "trash", role: .destructive) { deleting = card }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel("Playlist options")
+            }
+        }
+        .editsPlaylist(renaming: $renaming, deleting: $deleting, renamed: { newTitle = $0 }, deleted: { dismiss() })
         .sheet(isPresented: $adding, onDismiss: { Task { await load() } }) {
             if let card { AddSongs(card: card, there: Set((songs ?? []).map(\.id))) }
         }
@@ -518,7 +548,7 @@ struct FetchedSongs: View {
                 Cover(url: cover, corner: 12).frame(width: 180, height: 180).shadow(color: .black.opacity(0.4), radius: 16, y: 8)
             }
             VStack(spacing: 2) {
-                Text(title).font(.title3.bold()).multilineTextAlignment(.center)
+                Text(newTitle ?? title).font(.title3.bold()).multilineTextAlignment(.center)
                 Text(summary).font(.caption).foregroundStyle(.secondary)
             }
             HStack(spacing: 10) {
@@ -926,8 +956,7 @@ struct ComputerView: View {
                         DeviceCard(output: .phone, name: "This iPhone", icon: "iphone", note: "Plays on this phone, with or without Wi-Fi")
                             .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                             .listRowBackground(Color.clear)
-                        DeviceCard(output: .computer, name: model.computerName, icon: "desktopcomputer", note: "Reiner's Music on your computer")
-                            .disabled(!model.connected)
+                        ComputerCard()
                             .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                             .listRowBackground(Color.clear)
                     }

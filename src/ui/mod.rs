@@ -49,6 +49,7 @@ mod transfer;
 mod recognize;
 mod undo;
 mod vector;
+mod welcome;
 mod wheel;
 mod widgets;
 
@@ -482,6 +483,10 @@ pub struct App {
     account_server: String,
     /// When the account's server was last told what plays here.
     account_told: Option<std::time::Instant>,
+    /// The account's device the music was sent to (its id), and when.
+    sent_to: Option<(String, std::time::Instant)>,
+    /// When the phone was asked to give the music back: with no answer, it's taken.
+    taking_back: Option<std::time::Instant>,
     phone_enabled: bool,
     /// When the phone was last told what plays.
     phone_told: Option<std::time::Instant>,
@@ -1148,6 +1153,8 @@ impl App {
             account,
             account_server,
             account_told: None,
+            sent_to: None,
+            taking_back: None,
             phone_enabled,
             phone_told: None,
             phone_generation: 0,

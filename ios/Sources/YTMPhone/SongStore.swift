@@ -105,6 +105,18 @@ final class SongStore: ObservableObject {
         saveLists()
     }
 
+    /// No longer kept as a playlist; its songs stay in Downloads.
+    func forgetList(_ id: String) {
+        lists.removeAll { $0.id == id }
+        saveLists()
+    }
+
+    func renameList(_ id: String, to title: String) {
+        guard let i = lists.firstIndex(where: { $0.id == id }) else { return }
+        lists[i].card.title = title
+        saveLists()
+    }
+
     private func saveLists() {
         if let data = try? JSONEncoder().encode(lists) { try? data.write(to: listsIndex, options: .atomic) }
     }

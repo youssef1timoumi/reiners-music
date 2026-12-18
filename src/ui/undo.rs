@@ -247,7 +247,7 @@ impl App {
     }
 
     /// The playlists the sidebar and Library show: the library's, or last launch's.
-    fn playlist_cards(&mut self) -> Option<&mut Vec<Card>> {
+    pub(super) fn playlist_cards(&mut self) -> Option<&mut Vec<Card>> {
         self.library.as_mut().map(|l| &mut l.playlists).or(self.sidebar_cache.as_mut())
     }
 

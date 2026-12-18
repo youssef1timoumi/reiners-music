@@ -1,7 +1,7 @@
 # Signed in to a Reiner's Music server with Google: your devices see each other.
 
 account-title = Reiner's Music account
-account-desc = Sign in with Google to see your iPhone and your other computers in Play on, wherever they are.
+account-desc = Sign in with Google to see your phone and your other computers in Play on, wherever they are.
 account-signed-in = Signed in as { $email }. Your other devices show in Play on.
 account-finish-in-browser = Finish signing in in your browser.
 account-sign-in = Sign in with Google

@@ -55,3 +55,10 @@ func theRealServerAnswers() async throws {
     let old = try JSONDecoder().decode(SongList.self, from: Data(#"{"title":"A","songs":[]}"#.utf8))
     #expect(old.owned == nil)
 }
+
+@Test func theComputersOutputsAreRead() throws {
+    let all = try JSONDecoder().decode(Outputs.self, from: Data(#"{"outputs":[{"id":"","name":"Default speaker","kind":"default"},{"id":"wasapi:x","name":"Headphones","kind":"card"}],"current":"wasapi:x"}"#.utf8))
+    #expect(all.outputs.map(\.name) == ["Default speaker", "Headphones"])
+    #expect(all.current == all.outputs[1].id)
+    #expect(Command.output("a").json["value"] as? String == "a")
+}

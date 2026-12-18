@@ -343,6 +343,49 @@ impl App {
         self.start_queue_at(played, at, Start::Usual);
     }
 
+    /// The music comes to play here, from the phone or the account's device it was sent to.
+    /// One that's closed can't hand it over, so after a moment it's taken (`sync_phone`).
+    pub(super) fn bring_music_back(&mut self) {
+        if self.jam.guest() {
+            return;
+        }
+        if self.phone.speaker().is_some() {
+            self.phone.ask("give", None);
+            self.taking_back = Some(std::time::Instant::now());
+        } else if self.playing() {
+        } else if self.phone.left_playing().is_some() {
+            self.take_music_back();
+        } else if let Some((device, _)) = self.sent_to.take() {
+            self.account.send(&device, serde_json::json!({ "cmd": "pause" }));
+            self.toggle_here();
+        }
+    }
+
+    /// What the phone played when last heard goes on here, from there.
+    pub(super) fn take_music_back(&mut self) {
+        self.taking_back = None;
+        let Some(now) = self.phone.take_back() else { return };
+        // Most often the queue it had is the one here: that goes on, as it is.
+        let at_index = self.queue.index.filter(|i| self.queue.entries.get(*i).is_some_and(|e| e.track.id == now.id));
+        match at_index.or_else(|| self.queue.entries.iter().position(|e| e.track.id == now.id)) {
+            Some(i) => {
+                self.queue.index = Some(i);
+                self.drop_pending_play();
+                self.picked = true;
+                self.recoveries = 0;
+                self.start_current(now.position, true, Start::Usual);
+            }
+            None => self.play_from_phone(vec![now.track()], 0, now.position),
+        }
+    }
+
+    /// Where the music plays here: a sound card, or speakers on the network.
+    pub(super) fn set_destination(&mut self, to: crate::destination::Destination, name: String) {
+        self.audio.send(AudioCmd::SetDestination(to.clone()));
+        self.destination = to;
+        self.destination_name = name;
+    }
+
     fn start_queue_at(&mut self, played: bool, at: Duration, start: Start) {
         if !played {
             return;
@@ -1179,6 +1222,10 @@ impl App {
     pub(super) fn toggle(&mut self) {
         if self.phone.speaker().is_some() {
             return self.phone.ask("toggle", None);
+        }
+        // Its app was closed with the music on it: it goes on here.
+        if !self.playing() && self.phone.left_playing().is_some() {
+            return self.take_music_back();
         }
         self.toggle_here();
     }

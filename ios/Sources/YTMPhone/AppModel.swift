@@ -111,6 +111,7 @@ final class AppModel: ObservableObject {
         connected = false
         output = .phone
         handoff = nil
+        outputs = nil
         Keychain.save(nil)
     }
 
@@ -356,7 +357,7 @@ final class AppModel: ObservableObject {
         }
         // Here only once there's music here, or on its way: else the computer plays as usual.
         let here = moving == .phone || (moving == nil && output == .phone && player.isLoaded)
-        await computer.report(here: here, id: here ? current?.id : nil, seconds: player.position, playing: player.playing)
+        await computer.report(here: here, song: here ? current : nil, seconds: player.position, playing: player.playing)
         do {
             let state = try await computer.state()
             pc = state
@@ -617,16 +618,53 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func obey(_ ask: Ask) {
+    private func obey(_ asked: Ask) {
         guard output == .phone else { return }
-        switch ask.cmd {
+        switch asked.cmd {
         case "toggle": toggle()
         case "next": next()
         case "prev": previous()
-        case "seek": if let s = ask.value { seek(s) }
+        case "seek": if let s = asked.value { seek(s) }
         case "give": move(to: .computer)
+        // It plays there already: the computer didn't wait for an answer.
+        case "release":
+            ask += 1
+            loading = false
+            player.stop()
+            output = .computer
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         default: break
         }
+    }
+
+    /// Where the computer can play, as it last said.
+    @Published private(set) var outputs: Outputs?
+
+    /// Asked while the picker is open: speakers turn up as they answer.
+    func loadOutputs() async {
+        guard connected, let computer, let new = try? await computer.outputs() else { return }
+        outputs = new
+    }
+
+    /// The computer plays on `out`; what plays here goes on there.
+    func playOnComputer(_ out: Outputs.Output) {
+        guard let computer, moving == nil else { return }
+        outputs?.current = out.id
+        Task {
+            do {
+                try await computer.send(.output(out.id))
+                if output == .phone { giveToComputer() }
+            } catch {
+                self.error = error.localizedDescription
+                await loadOutputs()
+            }
+        }
+    }
+
+    /// The account's devices that aren't the computer linked here, which has a card of its own.
+    var otherDevices: [AccountDevice] {
+        guard link != nil, connected, let name = pc?.computer else { return devices }
+        return devices.filter { $0.kind == "iphone" || $0.name != name }
     }
 
     /// What the computer plays goes on here, from where it is; `play`, playing even if

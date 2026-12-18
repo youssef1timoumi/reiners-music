@@ -51,11 +51,27 @@ public struct PCState: Codable, Equatable, Sendable {
 }
 
 /// A button pressed on the computer for the phone: `toggle`, `next`, `prev`, `seek` (to
-/// `value` seconds) or `give` (the music back to the computer). Each has its own `n`.
+/// `value` seconds), `give` (the music back to the computer) or `release` (the computer took
+/// it back by itself: it stops here). Each has its own `n`.
 public struct Ask: Codable, Equatable, Sendable {
     public var n: Int
     public var cmd: String
     public var value: Double?
+}
+
+/// Where the computer can play: `GET /v1/outputs`.
+public struct Outputs: Codable, Equatable, Sendable {
+    public struct Output: Codable, Hashable, Identifiable, Sendable {
+        /// How the computer knows it; empty for its default.
+        public var id: String
+        public var name: String
+        /// "default", "card", "airplay" or "chromecast".
+        public var kind: String
+    }
+
+    public var outputs: [Output]
+    /// The `id` of the one it plays on.
+    public var current: String
 }
 
 /// An album or a playlist.
@@ -117,6 +133,8 @@ public enum Command: Equatable, Sendable {
     case seek(Double)
     /// A song of the computer's whole queue.
     case jump(Int)
+    /// One of `Outputs`, by its id.
+    case output(String)
 
     var json: [String: Any] {
         switch self {
@@ -131,6 +149,7 @@ public enum Command: Equatable, Sendable {
         case .volume(let v): return ["cmd": "set_volume", "value": min(max(v, 0), 1)]
         case .seek(let s): return ["cmd": "seek", "value": max(s, 0)]
         case .jump(let i): return ["cmd": "jump", "value": i]
+        case .output(let id): return ["cmd": "output", "value": id]
         }
     }
 }

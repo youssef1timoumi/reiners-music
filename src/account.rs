@@ -57,6 +57,12 @@ pub struct Device {
     pub playing: bool,
 }
 
+impl Device {
+    pub fn is_phone(&self) -> bool {
+        matches!(self.kind.as_str(), "iphone" | "android")
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     saved: Mutex<Option<Saved>>,

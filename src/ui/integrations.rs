@@ -208,6 +208,17 @@ impl App {
             }
         }
         self.phone_generation = self.generation;
+        // Asked for the music back, and no word: its app was closed, or sleeps.
+        const ANSWERS: Duration = Duration::from_secs(4);
+        if let Some(asked) = self.taking_back {
+            match ANSWERS.checked_sub(asked.elapsed()) {
+                Some(wait) => ctx.request_repaint_after(wait),
+                None => self.take_music_back(),
+            }
+        } else if self.playing() && self.phone.left_playing().is_some() {
+            // Something plays here since: the phone's no longer where the music is.
+            self.phone.take_back();
+        }
         // The window may be hidden, and nothing else would move the position along.
         if self.playing() {
             ctx.request_repaint_after(Duration::from_secs(1));
@@ -225,6 +236,7 @@ impl App {
             queue: self.queue.entries.iter().skip(offset).take(crate::phone::QUEUE_SHOWN).map(|e| (&e.track).into()).collect(),
             index: self.queue.index.map(|i| i - offset),
             offset,
+            output: self.destination.key(),
         });
     }
 
@@ -233,6 +245,10 @@ impl App {
     pub(super) fn sync_account(&mut self) {
         if let Some(e) = self.account.take_error() {
             self.toast(e);
+        }
+        // Playing here again, once the pause from sending it has landed.
+        if self.playing() && self.sent_to.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(3)) {
+            self.sent_to = None;
         }
         if self.account.signed_in().is_none() || self.account_told.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
             return;
@@ -265,6 +281,7 @@ impl App {
         if self.playing() {
             self.toggle_here();
         }
+        self.sent_to = Some((id.to_owned(), std::time::Instant::now()));
         self.toast(crate::tr!("account-playing-on", name = name));
     }
 

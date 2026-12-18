@@ -10,7 +10,7 @@ public enum LinkError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .notFound: return "Can't reach your computer. Is Reiner's Music open, with iPhone link on, on the same Wi-Fi?"
+        case .notFound: return "Can't reach your computer. Is Reiner's Music open, with Phone link on, on the same Wi-Fi?"
         case .unlinked: return "Your computer has a new code. Scan it to link again."
         case .refused(let why): return why
         }
@@ -98,6 +98,17 @@ public actor PCClient {
         _ = try await change("/\(Self.safe(list))/remove", JSONEncoder().encode(Remove(id: song.id, entry: entry)))
     }
 
+    public func rename(_ list: String, to title: String) async throws {
+        _ = try await change("/\(Self.safe(list))/rename", JSONEncoder().encode(["title": title]))
+    }
+
+    public func delete(_ list: String) async throws {
+        _ = try await change("/\(Self.safe(list))/delete", Data("{}".utf8))
+    }
+
+    /// The computer's sound cards, and speakers on its network. Older versions of the desktop app have none.
+    public func outputs() async throws -> Outputs { try await get("/v1/outputs", timeout: 10) }
+
     private func change(_ path: String, _ body: Data) async throws -> Data {
         do {
             return try await ask("POST", "/v1/playlists" + path, body: body, timeout: 30)
@@ -121,15 +132,18 @@ public actor PCClient {
 
     /// Where the music plays and what it is, for the computer: while it's this phone, the
     /// computer's buttons work the phone.
-    public func report(here: Bool, id: String?, seconds: Double, playing: Bool) {
+    public func report(here: Bool, song: Song?, seconds: Double, playing: Bool) {
         var parts = URLComponents()
         parts.queryItems = [
             URLQueryItem(name: "out", value: here ? "phone" : "computer"),
-            URLQueryItem(name: "id", value: id ?? ""),
+            URLQueryItem(name: "id", value: song?.id ?? ""),
+            URLQueryItem(name: "title", value: String((song?.title ?? "").prefix(200))),
+            URLQueryItem(name: "artist", value: String((song?.artist ?? "").prefix(200))),
             URLQueryItem(name: "pos", value: String(Int(max(seconds, 0) * 1000))),
             URLQueryItem(name: "play", value: playing ? "1" : "0"),
         ]
-        now = parts.percentEncodedQuery
+        // A plus stays a plus: the computer reads it as a space otherwise.
+        now = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
     }
 
     public func send(_ command: Command) async throws {

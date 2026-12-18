@@ -590,10 +590,11 @@ fn selection_bar(app: &mut App, ctx: &egui::Context, page: &Page, area: Rect) {
 // ------------------------------------------------------------------ home
 
 fn home(app: &mut App, ui: &mut Ui, now: f64) {
+    super::welcome::show(app, ui);
     if let Some(h) = &app.home
         && !h.chips.is_empty()
     {
-        ui.add_space(6.0);
+        ui.add_space(10.0);
         let g = arrive::group(ui, "home-chips");
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
@@ -4488,7 +4489,8 @@ pub(super) fn play_on_menu(app: &mut App, opened: bool, popup: egui::Popup, widt
             let speaker = Some(theme::icon::MONITOR_SPEAKER);
             // A sound card plays at once: nothing to watch, so the menu closes as it did.
             // While the music plays on the phone, it's the phone that's marked.
-            let here = app.phone.speaker().is_none();
+            let sent = app.sent_to.as_ref().map(|(id, _)| id.clone()).filter(|id| app.account.devices().iter().any(|d| d.id == *id && d.online));
+            let here = app.phone.speaker().is_none() && app.phone.left_playing().is_none() && sent.is_none();
             if option_row_marked(ui, system_default(), speaker, here && app.destination == Destination::Local(None)).clicked() {
                 pick = Some((Destination::Local(None), String::new()));
                 ui.close();
@@ -4503,9 +4505,19 @@ pub(super) fn play_on_menu(app: &mut App, opened: bool, popup: egui::Popup, widt
             // With the app closed it's still shown, with how to bring it in.
             let on_phone = app.phone.speaker().is_some();
             let nearby = app.phone.nearby();
-            if let Some(name) = nearby.clone().or_else(|| app.phone.last_heard()) {
+            let mut devices = app.account.devices();
+            // The same phone, linked and signed in: shown once, by the link while it
+            // answers, else as the account's if that reaches it.
+            let same = |d: &crate::account::Device, name: &Option<String>| d.is_phone() && Some(&d.name) == name.as_ref();
+            let last = app.phone.last_heard();
+            let away = nearby.is_none() && devices.iter().any(|d| d.online && same(d, &last));
+            if !away {
+                let shown = nearby.clone().or_else(|| last.clone());
+                devices.retain(|d| !same(d, &shown));
+            }
+            if let Some(name) = nearby.clone().or(last).filter(|_| !away) {
                 widgets::menu_divider(ui);
-                super::nowplaying::menu_caption(ui, tr!("settings-your-iphone"));
+                super::nowplaying::menu_caption(ui, tr!("settings-your-phone"));
                 if nearby.is_some() {
                     if option_row_marked(ui, &name, Some(theme::icon::CAST), on_phone).clicked() && !on_phone {
                         app.phone.hand_off();
@@ -4515,19 +4527,18 @@ pub(super) fn play_on_menu(app: &mut App, opened: bool, popup: egui::Popup, widt
                     ui.add_enabled_ui(false, |ui| option_row_marked(ui, &name, Some(theme::icon::CAST), false));
                     ui.horizontal(|ui| {
                         ui.add_space(12.0);
-                        ui.label(egui::RichText::new(tr!("settings-iphone-open-app", name = name.as_str())).font(theme::regular(12.0)).color(theme::text_dim()));
+                        ui.label(egui::RichText::new(tr!("settings-phone-open-app", name = name.as_str())).font(theme::regular(12.0)).color(theme::text_dim()));
                     });
                 }
             }
             // The account's other devices, wherever they are: picked, the music goes on there.
-            let devices = app.account.devices();
             if !devices.is_empty() {
                 widgets::menu_divider(ui);
                 super::nowplaying::menu_caption(ui, tr!("account-your-devices"));
                 for d in &devices {
-                    let icon = Some(if d.kind == "iphone" { theme::icon::CAST } else { theme::icon::MONITOR_SPEAKER });
+                    let icon = Some(if d.is_phone() { theme::icon::CAST } else { theme::icon::MONITOR_SPEAKER });
                     if d.online {
-                        if option_row_marked(ui, &d.name, icon, false).clicked() {
+                        if option_row_marked(ui, &d.name, icon, sent.as_ref() == Some(&d.id)).clicked() {
                             let (id, name) = (d.id.clone(), d.name.clone());
                             app.play_on_device(&id, &name);
                             ui.close();
@@ -4591,13 +4602,9 @@ pub(super) fn play_on_menu(app: &mut App, opened: bool, popup: egui::Popup, widt
         });
     });
     if let Some((to, name)) = pick {
-        // Picked while the music plays on the phone: it comes back to play here.
-        if app.phone.speaker().is_some() {
-            app.phone.ask("give", None);
-        }
-        app.audio.send(crate::audio::AudioCmd::SetDestination(to.clone()));
-        app.destination = to;
-        app.destination_name = name;
+        app.set_destination(to, name);
+        // Picked while the music is on the phone or another device: it comes back here.
+        app.bring_music_back();
     }
 }
 

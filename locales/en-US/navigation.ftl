@@ -69,3 +69,14 @@ nav-all-downloads = All downloads
 nav-offline-track-missing = File unavailable
 nav-offline-downloads = Songs saved on this computer. They play from their files, so they work offline and without signing in.
 nav-no-downloads = No downloads yet. Download a song from its ⋮ menu, or a whole album or playlist from its page.
+
+### The top of Home
+
+home-good-morning = Good morning
+home-good-afternoon = Good afternoon
+home-good-evening = Good evening
+# In place of the greeting when the time of day isn't known.
+home-welcome = Welcome back
+# Tiles that open the liked songs and the downloads.
+home-liked-music = Liked music
+home-downloads = Downloads
