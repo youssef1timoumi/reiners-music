@@ -1538,6 +1538,12 @@ impl App {
         if let Some(f) = std::env::var("YTM_UPLOAD").ok().filter(|f| !f.is_empty()) {
             *app.picked_uploads.lock().unwrap() = Some(f.split('|').map(Into::into).collect());
         }
+        // Dev hook: YTM_SETTINGS=connections opens Settings › Connections.
+        if dev_var("YTM_SETTINGS").is_some_and(|v| v == "connections") {
+            app.settings_tab = pages::SettingsTab::Connections;
+            app.settings_page = true;
+            app.go(Page::Settings);
+        }
         // Dev hook: YTM_PROXY_INPUT=<address> opens Settings › Network on Custom with it typed in.
         if let Some(v) = dev_var("YTM_PROXY_INPUT") {
             app.settings_tab = pages::SettingsTab::Advanced;
