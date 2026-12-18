@@ -112,9 +112,14 @@ final class AppModel: ObservableObject {
         Keychain.save(nil, as: .server)
     }
 
-    /// Asked while the computer is out of reach: a server that answers stands in for it.
+    /// When the server was last asked: with the computer there, it's asked now and then,
+    /// so what its card says is true.
+    private var serverAskedAt: Date?
+
+    /// A server that answers stands in for the computer when that's out of reach.
     private func checkServer() async {
         guard let server else { return }
+        serverAskedAt = Date()
         do {
             _ = try await server.state()
             serverUp = true
@@ -148,6 +153,9 @@ final class AppModel: ObservableObject {
             heardAt = Date()
             connected = true
             misses = 0
+            if server != nil, serverAskedAt.map({ Date().timeIntervalSince($0) > 30 }) ?? true {
+                Task { await checkServer() }
+            }
             // Downloads left when the app closed, or when the computer went away.
             if store.hasLeft { resumeDownloads() }
             // Opened while the computer plays and nothing plays here: that's what's shown.
