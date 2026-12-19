@@ -68,7 +68,7 @@ Downloads are on the [latest release](https://github.com/youssef1timoumi/reiners
 - **macOS:** the `.dmg` for Apple silicon (`aarch64`) or Intel (`x86_64`). It isn't notarized: the first time, right-click the app and pick **Open**.
 - **Linux:** `.deb`, `.rpm`, AppImage, an Arch package, or the `install.sh` tarball.
 - **Android:** open `reiners-music-<version>-android.apk` on your phone, and allow your browser to install it. See [Your phone](#your-phone).
-- **iPhone:** there's no file to download: Apple only lets you install an app like this one by building it with your own Apple account. See [Your phone](#your-phone).
+- **iPhone:** there's no file to download: you build it and install it with [xtool](https://github.com/xtool-org/xtool), your own free Apple account and a cable. [Step by step](ios/README.md#install-it-with-xtool).
 
 Reiner's Music updates itself from this repository's releases (Settings › About › Updates, where you can also pick nightly builds).
 
@@ -99,7 +99,7 @@ Away from home, install [Tailscale](https://tailscale.com) on both and sign in t
 
 **On Android**, install the APK from the [latest release](https://github.com/youssef1timoumi/reiners-music/releases/latest), and a newer one over it to update. More in [`android/README.md`](android/README.md).
 
-**On an iPhone**, you build the app and install it yourself, as it isn't on the App Store. It takes a computer with Windows or Linux, a cable, a free Apple account and [xtool](https://github.com/xtool-org/xtool); no Mac. With a free account, Apple makes the app stop opening after 7 days: you install it again over the old one, and your downloads stay. [`ios/README.md`](ios/README.md) goes through it step by step.
+**On an iPhone**, you build the app and install it yourself, as it isn't on the App Store. It takes a computer with Windows or Linux, a cable, a free Apple account and [xtool](https://github.com/xtool-org/xtool); no Mac. With a free account, Apple makes the app stop opening after 7 days: you install it again over the old one, and your downloads stay. [The iPhone guide](ios/README.md#install-it-with-xtool) goes through it step by step.
 
 ## Your own server
 

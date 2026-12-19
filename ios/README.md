@@ -20,47 +20,132 @@ signed for it, so you build this one and sign it with your own free Apple accoun
 - **Synced lyrics**, **slowed + reverb**, a queue.
 - **A server** can stand in for the computer when it's off: search, playlists, downloads and lyrics come from it.
 
-## Install it from Windows
+## Install it with xtool
 
-You do these once. They need a free Apple account and your iPhone, with a cable.
+[xtool](https://github.com/xtool-org/xtool) builds iPhone apps, signs them with your Apple
+account and installs them over a cable, without a Mac. Steps 1 to 6 are done once.
 
-1. **iPhone drivers:** install Apple Devices from the Microsoft Store (or iTunes, or 3uTools): it brings the Apple Mobile Device Service xtool talks to.
+You need a computer with Windows or Linux, your iPhone and its cable, a free Apple account,
+and plenty of free disk space: Xcode is a big download, and much bigger while it unpacks.
 
-2. **Debian in WSL**, with mirrored networking so it reaches that service. In `%UserProfile%\.wslconfig`:
+**On Linux**, skip steps 1 and 2, install `usbmuxd` (`sudo apt install usbmuxd`), and leave out
+the `USBMUXD_SOCKET_ADDRESS` line in step 3.
 
-   ```ini
-   [wsl2]
-   networkingMode=mirrored
-   ```
+### 1. Windows: the iPhone's drivers
 
-   then, in PowerShell:
+Install **Apple Devices** from the Microsoft Store (or iTunes). It brings the Apple Mobile Device
+Service, which xtool reaches the iPhone through.
 
-   ```powershell
-   wsl --install -d Debian
-   wsl --shutdown
-   ```
+### 2. Windows: Debian in WSL
 
-3. **Xcode's SDK:** sign in at <https://developer.apple.com/download/all/?q=Xcode> and download the
-   Xcode `.xip` that [xtool's Linux guide](https://github.com/xtool-org/xtool/blob/main/Documentation/xtool.docc/Installation-Linux.md)
-   names. It takes about 3.5 GB once unpacked, and much more while it unpacks.
+Put this in the file `%UserProfile%\.wslconfig` (make it if it isn't there), so that Debian can
+reach that service:
 
-4. **Swift and xtool** in Debian, as that guide says, plus `zip` and `unzip` (`sudo apt install zip unzip`).
-   Then `xtool setup`, pointing it at the `.xip`. With a free Apple account, sign in with
-   **Password**: xtool suggests an account you don't use for anything else.
+```ini
+[wsl2]
+networkingMode=mirrored
+```
 
-5. On the iPhone: **Settings › Privacy & Security › Developer Mode** on. It may show only after the first install.
+Then, in PowerShell:
 
-6. Plug in the iPhone, unlock it, trust the computer, then in Debian:
+```powershell
+wsl --install -d Debian
+wsl --shutdown
+```
+
+Open **Debian** from the Start menu. The commands from here on go in its window.
+
+### 3. Tools
+
+```sh
+sudo apt update
+sudo apt install git curl zip unzip
+echo 'export USBMUXD_SOCKET_ADDRESS=127.0.0.1:27015' | sudo tee /etc/profile.d/usbmuxd.sh
+```
+
+The last line tells xtool to find the iPhone through Windows, so there's no need for `usbipd`.
+Close Debian and open it again for it to count.
+
+Then install **Swift** from [swift.org](https://www.swift.org/install/linux/), in the version
+[xtool's guide](https://github.com/xtool-org/xtool/blob/main/Documentation/xtool.docc/Installation-Linux.md)
+names. `swift --version` shows it when it's ready.
+
+### 4. xtool
+
+```sh
+curl -fL "https://github.com/xtool-org/xtool/releases/latest/download/xtool-$(uname -m).AppImage" -o xtool
+chmod +x xtool
+./xtool --appimage-extract
+sudo mv squashfs-root /opt/xtool
+sudo ln -s /opt/xtool/AppRun /usr/local/bin/xtool
+rm xtool
+xtool --version
+```
+
+Unpacked like this, it works in WSL without FUSE.
+
+### 5. Xcode's SDK and your Apple account
+
+1. In your browser, sign in at <https://developer.apple.com/download/all/?q=Xcode> and download the
+   Xcode `.xip` in the version xtool's guide names. Don't open it.
+2. In Debian:
 
    ```sh
-   cd /mnt/c/path/to/reiners-music/ios
+   xtool setup
+   ```
+
+3. Pick **Password** (the other choice needs a paid developer account) and sign in. xtool suggests
+   an Apple account you don't use for anything else.
+4. When it asks for the path to `Xcode.xip`, give it. Your Windows Downloads folder is
+   `/mnt/c/Users/<your name>/Downloads/`. This step takes a while.
+
+`swift sdk list` shows `darwin` when it's ready, and the `.xip` can go.
+
+### 6. The app's code
+
+```sh
+git clone https://github.com/youssef1timoumi/reiners-music.git ~/reiners-music
+```
+
+### 7. Install it on the iPhone
+
+1. Plug in the iPhone, unlock it, and tap **Trust**.
+2. Check that it's seen. It's listed with `[usb]`:
+
+   ```sh
+   xtool devices
+   ```
+
+3. Build and install:
+
+   ```sh
+   cd ~/reiners-music/ios
    xtool dev run --usb
    ```
 
-7. If iOS doesn't trust the app: **Settings › General › VPN & Device Management**, and trust your account.
+4. On the iPhone, turn on **Settings › Privacy & Security › Developer Mode**. It may show up only
+   after the first install. The iPhone restarts.
+5. If it says the developer isn't trusted: **Settings › General › VPN & Device Management**, tap your
+   account, then **Trust**.
 
-With a free Apple account the app stops opening after **7 days**: run step 6 again to renew it.
-Installed over the old one, it keeps your downloads.
+### Every 7 days, and for updates
+
+With a free Apple account the app stops opening after **7 days**. Plug the iPhone in and install it
+again over the old one. Don't delete the app first: your downloads stay.
+
+```sh
+cd ~/reiners-music && git pull
+cd ios && xtool dev run --usb
+```
+
+### If it doesn't work
+
+| What you see | What to do |
+| --- | --- |
+| `xtool devices` lists nothing, or it stops after `Build complete!` | The iPhone isn't reached: unlock it, plug it in again, tap **Trust**, and open Apple Devices once. On Windows, check steps 2 and 3, then run `wsl --shutdown` and open Debian again. |
+| `DeveloperAPIXcodeAuthMiddleware`, `get_headers failed: HTTP 502` | An outside server xtool needs for signing in to Apple is down. Nothing is wrong on your side: try again later. |
+| The app closes or won't open after a week | The 7 days are over: install it again, as above. |
+| `AppImage` or FUSE errors | Unpack xtool as in step 4. |
 
 ## Link it
 
