@@ -98,6 +98,7 @@ pub struct Start {
     pub load: u64,
     pub album: bool,
     pub stream: bool,
+    pub quiet: bool,
 }
 
 /// How a load ended.
@@ -193,7 +194,7 @@ impl Lists {
         let load = self.loads;
         log::debug!("list {id}: load {load} (kept copy: {}, changed: {changed})", self.get(id).is_some());
         self.running.insert(id.to_owned(), ListLoad { load, album, stale: false });
-        Some(Start { id: id.to_owned(), load, album, stream: !album && self.get(id).is_none() })
+        Some(Start { id: id.to_owned(), load, album, stream: !album && self.get(id).is_none(), quiet: false })
     }
 
     /// A song of the playlist was dragged to a new place and YouTube Music is being told.
@@ -1031,7 +1032,7 @@ mod tests {
     fn only_the_load_under_way_is_taken() {
         let mut lists = Lists::default();
         let s = lists.load("PL1", false, false).unwrap();
-        assert_eq!(s, Start { id: "PL1".into(), load: 1, album: false, stream: true });
+        assert_eq!(s, Start { id: "PL1".into(), load: 1, album: false, stream: true, quiet: false });
         // One load at a time.
         assert_eq!(lists.load("PL1", false, false), None);
         // An answer from another load is dropped.
@@ -1059,7 +1060,7 @@ mod tests {
         assert_eq!(lists.load("PL1", false, true), None);
         let again = lists.arrived(s.load, collection("PL1", &["a"]), false, &[]).unwrap();
         // Kept now, so the next one comes whole.
-        assert_eq!(again, Arrival::Done(Done::Reload(Start { id: "PL1".into(), load: 2, album: false, stream: false })));
+        assert_eq!(again, Arrival::Done(Done::Reload(Start { id: "PL1".into(), load: 2, album: false, stream: false, quiet: false })));
         assert!(lists.loading("PL1"));
 
         // A playlist streaming in that changes, and whose load then fails: what came is

@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct YTMPhoneApp: App {
     @StateObject private var model = AppModel()
+    @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
         WindowGroup {
@@ -16,6 +17,7 @@ struct YTMPhoneApp: App {
                 .onOpenURL { model.opened($0) }
                 // Also in the background while music plays, for the computer's buttons.
                 .task { await model.follow() }
+                .onChange(of: phase) { if phase == .active { model.cameBack() } }
         }
     }
 }

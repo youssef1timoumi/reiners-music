@@ -652,6 +652,14 @@ pub struct App {
     /// The other playlists kept downloaded (their page's More › Keep downloaded): songs
     /// that join them are downloaded too.
     kept_downloaded: Vec<String>,
+    /// Those it was turned off for: having all their songs here doesn't turn it on again.
+    not_kept: Vec<String>,
+    /// Songs whose download was deleted here: a playlist kept downloaded leaves them out.
+    deleted_downloads: HashSet<String>,
+    /// When the playlists kept downloaded were last looked at for added songs.
+    kept_looked: std::time::Instant,
+    /// Songs asked for by a playlist kept downloaded, and when.
+    kept_tried: HashMap<String, std::time::Instant>,
     /// Kept downloads being checked or waiting for confirmation.
     kept_pending: HashMap<String, crate::backend::KeptDownload>,
     /// Songs added while the list's check or confirmation was pending.
@@ -1242,6 +1250,10 @@ impl App {
             liked: HashSet::new(),
             download_liked: get("download_liked").is_some_and(|v| v == "1"),
             kept_downloaded: get("kept_downloaded").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
+            not_kept: get("not_kept_downloaded").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
+            deleted_downloads: get("deleted_downloads").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
+            kept_looked: std::time::Instant::now(),
+            kept_tried: HashMap::new(),
             kept_pending: HashMap::new(),
             kept_followup: HashMap::new(),
             kept_asking: HashSet::new(),
@@ -2032,6 +2044,7 @@ impl eframe::App for App {
         self.pump(ctx, now);
         self.sync_sleep();
         self.sync_staged();
+        self.look_for_added(ctx);
         // A sorted playlist that loads again in a while, for its new order.
         if let Some(t) = self.sorting.values().filter_map(lists::SortWait::due).reduce(f64::min) {
             ctx.request_repaint_after(Duration::from_secs_f64((t - now).max(0.0)));
@@ -2754,6 +2767,8 @@ impl eframe::App for App {
         storage.set_string("sponsorblock", b(self.sponsorblock));
         storage.set_string("download_liked", b(self.download_liked));
         storage.set_string("kept_downloaded", serde_json::to_string(&self.kept_downloaded).unwrap_or_default());
+        storage.set_string("not_kept_downloaded", serde_json::to_string(&self.not_kept).unwrap_or_default());
+        storage.set_string("deleted_downloads", serde_json::to_string(&self.deleted_downloads).unwrap_or_default());
         storage.set_string("gapless", b(self.gapless));
         storage.set_string("crossfade", b(self.crossfade));
         storage.set_string("crossfade_secs", self.crossfade_secs.to_string());

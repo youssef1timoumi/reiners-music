@@ -12,6 +12,11 @@ use super::pages::thousands;
 use super::queue::{Entry, QueueFill, QueueList, Row};
 use super::{App, Dialog};
 
+/// How often the playlists kept downloaded are looked at for songs added elsewhere.
+const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+/// A song that didn't download isn't tried again by itself sooner than this.
+const TRY_AGAIN: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
 impl App {
     /// What the queue was started from, while the song playing is one of it: what kind
     /// of thing it is, its name, and where it opens.
@@ -175,7 +180,7 @@ impl App {
     pub(super) fn start_load(&self, s: Start) {
         self.backend.request(match s.album {
             true => Req::Album { id: s.id, load: s.load },
-            false => Req::Playlist { id: s.id, load: s.load, stream: s.stream },
+            false => Req::Playlist { id: s.id, load: s.load, stream: s.stream, quiet: s.quiet },
         });
     }
 
@@ -329,8 +334,12 @@ impl App {
     /// failed before anything came leaves its page with the retry.
     fn load_done(&mut self, id: &str, done: Done) {
         match done {
-            Done::Kept if self.wants_downloaded(id) && self.lists.get(id).is_some_and(|o| o.complete) => self.download_all_kept(id),
-            Done::Kept => {}
+            Done::Kept => {
+                self.keep_if_downloaded(id);
+                if self.wants_downloaded(id) && self.lists.get(id).is_some_and(|o| o.complete) {
+                    self.download_all_kept(id);
+                }
+            }
             Done::Reload(s) => self.start_load(s),
             Done::NotKept => {
                 if matches!(&self.play_pending, Some((Target::Playlist(p), _)) if p == id) {
@@ -364,10 +373,15 @@ impl App {
         let was = self.keeps_downloaded(id);
         self.cancel_kept_request(id);
         self.kept_asking.remove(id);
+        self.kept_tried.clear();
         if id == LIKED_MUSIC {
             self.download_liked = on;
         } else {
             self.kept_downloaded.retain(|k| k != id);
+            self.not_kept.retain(|k| k != id);
+            if !on {
+                self.not_kept.push(id.to_owned());
+            }
             if on {
                 self.kept_asking.insert(id.to_owned());
             }
@@ -395,6 +409,57 @@ impl App {
             self.remember_offline_playlist(id);
         }
         self.toast(crate::tr!("status-kept-downloaded"));
+    }
+
+    /// Whether `id` is one of the account's playlists, where songs get added.
+    fn in_library(&self, id: &str) -> bool {
+        let cards = self.library.as_ref().map(|l| l.playlists.as_slice()).or(self.sidebar_cache.as_deref()).unwrap_or_default();
+        self.logged_in && id != LIKED_MUSIC && cards.iter().any(|c| matches!(&c.target, Target::Playlist(p) if p == id))
+    }
+
+    /// Download pressed on all of `target`. One of the account's playlists is kept
+    /// downloaded from then on, as its songs change; whether it was one.
+    pub(super) fn download_and_keep(&mut self, target: &Option<Target>) -> bool {
+        let Some(Target::Playlist(id)) = target.as_ref().filter(|t| matches!(t, Target::Playlist(id) if self.in_library(id))) else { return false };
+        // Asked for again, songs deleted before too.
+        if let Some(o) = self.lists.get(id) {
+            let listed: HashSet<&str> = o.c.tracks.iter().map(|t| t.id.as_str()).collect();
+            self.deleted_downloads.retain(|d| !listed.contains(d.as_str()));
+        }
+        self.keep_downloaded(id, true);
+        true
+    }
+
+    /// A playlist whose every song is downloaded already, from before Download kept it so,
+    /// is kept too, unless that was turned off.
+    fn keep_if_downloaded(&mut self, id: &str) {
+        if self.wants_downloaded(id) || self.not_kept.iter().any(|k| k == id) || !self.in_library(id) {
+            return;
+        }
+        if self.lists.get(id).is_some_and(|o| o.complete && !o.c.is_album && !o.c.tracks.is_empty() && crate::downloads::all_listed(&o.c.tracks)) {
+            log::info!("playlist {id} is all downloaded: kept so");
+            self.kept_downloaded.push(id.to_owned());
+        }
+    }
+
+    /// Now and then, the playlists kept downloaded are looked at for songs added on the
+    /// phone or anywhere else.
+    pub(super) fn look_for_added(&mut self, ctx: &egui::Context) {
+        if !self.logged_in || (self.kept_downloaded.is_empty() && !self.download_liked) {
+            return;
+        }
+        let left = LOOK_EVERY.saturating_sub(self.kept_looked.elapsed());
+        if !left.is_zero() {
+            return ctx.request_repaint_after(left);
+        }
+        self.kept_looked = std::time::Instant::now();
+        let liked = self.download_liked.then(|| LIKED_MUSIC.to_owned());
+        for id in self.kept_downloaded.iter().cloned().chain(liked).collect::<Vec<_>>() {
+            if let Some(s) = self.lists.load(&id, false, false) {
+                self.start_load(Start { quiet: true, ..s });
+            }
+        }
+        ctx.request_repaint_after(LOOK_EVERY);
     }
 
     /// The playlists kept downloaded other than Liked Music (which loads anyway), loaded at
@@ -465,7 +530,12 @@ impl App {
         check.extend_from_slice(tracks);
         // A song added while it waited can be in the list as well.
         let mut seen = std::collections::HashSet::new();
-        check.retain(|t| seen.insert(t.id.clone()));
+        let now = std::time::Instant::now();
+        check.retain(|t| seen.insert(t.id.clone()) && !self.deleted_downloads.contains(&t.id) && due(&self.kept_tried, &t.id, now));
+        self.kept_tried.extend(check.iter().map(|t| (t.id.clone(), now)));
+        if check.is_empty() {
+            return self.kept_now(id);
+        }
         // Its own title, as when it's downloaded from its page: the same folder, with that setting on.
         let title = match self.lists.get(id) {
             Some(o) => o.c.title.clone(),
@@ -543,6 +613,11 @@ impl App {
     }
 }
 
+/// Whether a song a playlist is kept downloaded with may be asked for by itself.
+fn due(tried: &std::collections::HashMap<String, std::time::Instant>, id: &str, now: std::time::Instant) -> bool {
+    tried.get(id).is_none_or(|at| now.saturating_duration_since(*at) >= TRY_AGAIN)
+}
+
 /// A card's subtitle ("Suko • 4 tracks") counting `n` instead, when it has a count and
 /// that's another one.
 fn with_count(subtitle: &str, n: u64) -> Option<String> {
@@ -600,6 +675,15 @@ mod tests {
     use super::{own_row_in, pinned_first, same_rows, with_count};
     use crate::backend::Collection;
     use crate::model::{Card, Target, Track};
+
+    #[test]
+    fn a_song_that_wont_download_is_tried_once_an_hour() {
+        let start = std::time::Instant::now();
+        let tried = [("a".to_owned(), start)].into();
+        assert!(super::due(&tried, "b", start));
+        assert!(!super::due(&tried, "a", start + super::LOOK_EVERY));
+        assert!(super::due(&tried, "a", start + super::TRY_AGAIN));
+    }
 
     #[test]
     fn pinned_playlists_come_first() {

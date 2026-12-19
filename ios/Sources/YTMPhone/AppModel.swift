@@ -345,9 +345,37 @@ final class AppModel: ObservableObject {
         while !Task.isCancelled {
             await refresh()
             await syncAccount()
+            // On its own: a long playlist mustn't hold up the rest.
+            Task { await checkLists() }
             // Often enough for the computer's "Play on" to be quick to answer.
             try? await Task.sleep(for: .seconds(output == .computer ? 1 : 2))
         }
+    }
+
+    /// When the downloaded playlists were last looked over; nil to do it now.
+    private var listsCheckedAt: Date?
+    private var checkingLists = false
+
+    /// Back on screen: songs may have been added elsewhere meanwhile.
+    func cameBack() { listsCheckedAt = nil }
+
+    /// Songs added to a downloaded playlist, here or anywhere else, download by themselves:
+    /// looked for when the app opens and every 5 minutes after.
+    private func checkLists() async {
+        guard online, let from = source, !checkingLists, store.resyncing == nil,
+              listsCheckedAt.map({ Date().timeIntervalSince($0) > 300 }) ?? true else { return }
+        checkingLists = true
+        defer { checkingLists = false }
+        listsCheckedAt = Date()
+        var new: [Song] = []
+        // An album doesn't change. One that can't be had now is looked at next time.
+        for list in store.lists where list.card.kind != "album" {
+            guard let songs = try? await from.list(list.card).songs else { continue }
+            new += store.gained(list.id, now: songs)
+        }
+        guard !new.isEmpty else { return }
+        download(new)
+        added = new.count == 1 ? "Downloading \(new[0].title)" : "Downloading \(new.count) new songs"
     }
 
     private func refresh() async {

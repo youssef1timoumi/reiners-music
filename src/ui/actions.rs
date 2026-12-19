@@ -343,15 +343,25 @@ impl App {
                 }
             }
             Action::Download(track) => {
+                self.deleted_downloads.remove(&track.id);
                 self.toast(crate::tr!("status-downloading", title = track.title.as_str()));
                 // The song version playing for a music video: that video plays the file too.
                 let for_video = if self.playing_as().is_some_and(|s| s.id == track.id && !s.has_video()) { self.current_id().map(str::to_owned) } else { None };
                 self.backend.request(Req::Download { track, for_video });
             }
             Action::DownloadMany(target, title, tracks) => {
+                if self.download_and_keep(&target) {
+                    return;
+                }
+                for t in tracks.iter().flatten() {
+                    self.deleted_downloads.remove(&t.id);
+                }
                 self.backend.request(Req::DownloadMany { target, title, tracks, confirmed: false, kept: None });
             }
-            Action::DeleteDownload(t) => self.backend.request(Req::Delete { track: t }),
+            Action::DeleteDownload(t) => {
+                self.deleted_downloads.insert(t.id.clone());
+                self.backend.request(Req::Delete { track: t });
+            }
             Action::CancelDownload(key) => {
                 // Kept downloaded, it would start again at the next launch.
                 if self.wants_downloaded(&key) {

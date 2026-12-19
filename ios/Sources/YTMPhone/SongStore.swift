@@ -230,6 +230,15 @@ final class SongStore: ObservableObject {
         saveLists()
     }
 
+    /// A kept playlist's songs as they are now: those it gained since it was last seen.
+    /// Others missing here were stopped or deleted, so they aren't fetched by themselves.
+    func gained(_ id: String, now songs: [Song]) -> [Song] {
+        guard let list = savedList(id), !songs.isEmpty, songs != list.songs else { return [] }
+        let had = Set(list.songs.map(\.id))
+        replaceSongs(of: id, with: songs)
+        return songs.filter { !had.contains($0.id) && !isDownloaded($0) && !isWaiting($0) }
+    }
+
     private func replaceSongs(of id: String, with songs: [Song]) {
         guard let i = lists.firstIndex(where: { $0.id == id }) else { return }
         lists[i].songs = songs
