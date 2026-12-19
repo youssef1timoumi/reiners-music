@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://youssef1timoumi.github.io/reiners-music/sitemap.xml
+Sitemap: https://music.reinersbot.space/sitemap.xml

@@ -41,7 +41,7 @@ pub static ALL: &[Variant] = &[
 ];
 
 /// Where the website serves the icons' badges (`site/badge`).
-const BADGE_BASE: &str = "https://youssef1timoumi.github.io/reiners-music/badge/";
+const BADGE_BASE: &str = "https://music.reinersbot.space/badge/";
 
 pub fn get(id: &str) -> &'static Variant {
     ALL.iter().find(|v| v.id == id).unwrap_or(&ALL[0])

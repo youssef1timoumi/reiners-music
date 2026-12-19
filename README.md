@@ -117,7 +117,7 @@ Some parts use services you run yourself; give their addresses when you build (a
 
 | Variable | What it turns on |
 | --- | --- |
-| `REINERS_DISCORD_CLIENT_ID` | Discord status, under your own [Discord application](https://discord.com/developers/applications)'s name |
+| `REINERS_DISCORD_CLIENT_ID` | Discord status, through your own [Discord application](https://discord.com/developers/applications) (its application ID, never a token) |
 | `REINERS_DEFAULT_SERVER` | The server offered for **Sign in with Google**, as `https://example.com/music` |
 | `REINERS_JAM_SERVER` | Jam: the worker in [`server/`](server/README.md), deployed to your Cloudflare account |
 | `REINERS_LYRICS_SERVER` | Better Lyrics' sources: the worker in [`lyrics-server/`](lyrics-server/README.md) |

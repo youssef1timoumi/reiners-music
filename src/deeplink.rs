@@ -1,5 +1,5 @@
 //! Links the app is launched with: jam links (`reiners-music://jam/CODE`,
-//! `https://youssef1timoumi.github.io/reiners-music/jam/?c=CODE`) and YouTube Music or YouTube
+//! `https://music.reinersbot.space/jam/?c=CODE`) and YouTube Music or YouTube
 //! links (`link::parse`).
 //!
 //! Clicking a link launches a new process with the URL as its argument. If another
@@ -52,7 +52,7 @@ pub fn parse(arg: &str) -> Option<String> {
         let (path, query) = rest.split_once('?')?;
         let lower = path.to_ascii_lowercase();
         let path = lower.trim_end_matches('/').trim_end_matches("/index.html");
-        if path != "youssef1timoumi.github.io/reiners-music/jam" {
+        if path != "music.reinersbot.space/jam" {
             return None;
         }
         return query_param(query, "c").and_then(normalize);
@@ -485,9 +485,9 @@ mod tests {
 
     #[test]
     fn share_link() {
-        assert_eq!(parse("https://youssef1timoumi.github.io/reiners-music/jam/?c=ABC234").as_deref(), Some("ABC234"));
-        assert_eq!(parse("https://youssef1timoumi.github.io/reiners-music/jam?c=abc234").as_deref(), Some("ABC234"));
-        assert_eq!(parse("https://youssef1timoumi.github.io/reiners-music/jam/index.html?x=1&c=abc234#top").as_deref(), Some("ABC234"));
+        assert_eq!(parse("https://music.reinersbot.space/jam/?c=ABC234").as_deref(), Some("ABC234"));
+        assert_eq!(parse("https://music.reinersbot.space/jam?c=abc234").as_deref(), Some("ABC234"));
+        assert_eq!(parse("https://music.reinersbot.space/jam/index.html?x=1&c=abc234#top").as_deref(), Some("ABC234"));
     }
 
     #[test]
@@ -503,8 +503,8 @@ mod tests {
             "reiners-music://jam/ABC234/xyz", // extra path
             "reiners-music://room/ABC234",
             "https://example.com/reiners-music/jam/?c=ABC234",
-            "https://youssef1timoumi.github.io/reiners-music/?c=ABC234",
-            "https://youssef1timoumi.github.io/reiners-music/jam/",
+            "https://music.reinersbot.space/?c=ABC234",
+            "https://music.reinersbot.space/jam/",
             "--login",
         ] {
             assert_eq!(parse(bad), None, "{bad}");
