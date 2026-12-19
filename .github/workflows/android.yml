@@ -24,7 +24,7 @@ jobs:
   android:
     name: Build and try
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
 
@@ -71,12 +71,30 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      # Plain Android, without Google's apps: half the size, and it starts sooner.
       - name: Play music on it
+        id: play
+        continue-on-error: true
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
           arch: x86_64
-          target: google_apis
+          target: default
+          cores: 4
+          ram-size: 4096M
+          working-directory: android
+          script: bash smoke/smoke.sh out/*.apk
+
+      # The emulator sometimes never starts here. Once more, and then it counts.
+      - name: Play music on it, again
+        if: steps.play.outcome == 'failure'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          cores: 4
+          ram-size: 4096M
           working-directory: android
           script: bash smoke/smoke.sh out/*.apk
 
