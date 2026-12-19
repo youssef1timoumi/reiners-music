@@ -1,10 +1,12 @@
 //! The top of Home: a greeting, and a tile for each thing played most from the library:
-//! Liked Music, Downloads and the first playlists, pinned ones first.
+//! Liked Music, Downloads and the first playlists, pinned ones first. Surprise me plays
+//! one of the playlists, whichever comes up.
 
 use egui::{Color32, Rect, Sense, Ui, pos2, vec2};
 
 use super::lists::LIKED_MUSIC;
-use super::widgets::{self, icon_at, named, text_at};
+use super::artwork;
+use super::widgets::{self, named, text_at};
 use super::{Action, App, LibTab, Page};
 use crate::model::{Card, Target};
 use crate::theme::{self, icon};
@@ -13,7 +15,8 @@ const TILE_H: f32 = 64.0;
 const GAP: f32 = 12.0;
 /// Narrower than this, a tile's name has no room: fewer columns then.
 const TILE_MIN: f32 = 230.0;
-const PLAYLISTS: usize = 4;
+/// Two or three to a row, and no row cut short once there are playlists enough.
+const TILES: usize = 6;
 
 /// The hour here, 0 to 23, where the system tells.
 fn hour() -> Option<u32> {
@@ -38,14 +41,21 @@ fn greeting(hour: Option<u32>) -> &'static str {
     }
 }
 
+/// Which of `cards` Surprise me plays, by a random number: any but the one playing now.
+pub(super) fn surprise<'a>(cards: &'a [Card], playing: Option<&Target>, random: u64) -> Option<&'a Card> {
+    let others: Vec<&Card> = cards.iter().filter(|c| Some(&c.target) != playing).collect();
+    others.get((random % others.len().max(1) as u64) as usize).copied()
+}
+
 /// How many tiles go side by side in `width`.
 fn columns(width: f32) -> usize {
     (((width + GAP) / (TILE_MIN + GAP)) as usize).clamp(1, 3)
 }
 
 enum Tile<'a> {
-    /// Its icon, the gradient under it and what it's called.
-    Place(char, [Color32; 2], &'static str, Page),
+    /// Its icon, the gradient under it, what it's called and where it goes: without a
+    /// page, it surprises.
+    Own(char, [Color32; 2], &'static str, Option<Page>),
     List(&'a Card),
 }
 
@@ -54,12 +64,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     ui.label(egui::RichText::new(greeting(hour())).font(theme::bold(32.0)).color(theme::text()));
     let mut tiles = Vec::new();
     if app.logged_in {
-        tiles.push(Tile::Place(icon::HEART, [Color32::from_rgb(255, 61, 85), Color32::from_rgb(255, 138, 61)], tr!("home-liked-music"), Page::Library(LibTab::Songs)));
+        tiles.push(Tile::Own(icon::HEART, artwork::LIKED, tr!("home-liked-music"), Some(Page::Library(LibTab::Songs))));
     }
-    tiles.push(Tile::Place(icon::DOWNLOAD, [Color32::from_rgb(88, 86, 214), Color32::from_rgb(64, 156, 255)], tr!("home-downloads"), Page::Library(LibTab::Downloads)));
+    tiles.push(Tile::Own(icon::DOWNLOAD, artwork::DOWNLOADS, tr!("home-downloads"), Some(Page::Library(LibTab::Downloads))));
     let cards = app.library.as_ref().map(|l| l.playlists.as_slice()).or(app.sidebar_cache.as_deref()).unwrap_or_default();
+    if cards.len() > 1 {
+        tiles.push(Tile::Own(icon::SPARKLES, artwork::SURPRISE, tr!("home-surprise"), None));
+    }
     let lists = super::collections::pinned_first(&app.pinned, cards, 0..cards.len());
-    tiles.extend(lists.into_iter().map(|i| &cards[i]).filter(|c| !matches!(&c.target, Target::Playlist(id) if id == LIKED_MUSIC)).take(PLAYLISTS).map(Tile::List));
+    tiles.extend(lists.into_iter().map(|i| &cards[i]).filter(|c| !matches!(&c.target, Target::Playlist(id) if id == LIKED_MUSIC)).take(TILES - tiles.len()).map(Tile::List));
     // Downloads alone isn't much of a shelf.
     if tiles.len() < 2 {
         return;
@@ -82,7 +95,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
 fn tile(ui: &mut Ui, rect: Rect, i: usize, t: &Tile, accent: Color32, acts: &mut Vec<Action>) {
     let name = match t {
-        Tile::Place(_, _, name, _) => name,
+        Tile::Own(_, _, name, _) => name,
         Tile::List(c) => c.title.as_str(),
     };
     let resp = named(ui.interact(rect, ui.scope_id().with(("welcome", i)), Sense::click()), name).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -91,17 +104,14 @@ fn tile(ui: &mut Ui, rect: Rect, i: usize, t: &Tile, accent: Color32, acts: &mut
     ui.painter().rect_filled(rect, r, theme::glass(0.06 + 0.06 * h));
     let art = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(TILE_H - 16.0, TILE_H - 16.0));
     match t {
-        Tile::Place(glyph, [a, b], ..) => {
-            ui.painter().rect_filled(art, 11.0, theme::lerp_color(*a, *b, 0.35 + 0.3 * h));
-            icon_at(ui, art.center(), *glyph, 20.0, Color32::WHITE);
-        }
+        Tile::Own(glyph, colors, ..) => artwork::cover(ui, art, 11.0, *colors, *glyph),
         Tile::List(c) => widgets::paint_cover(ui, art, &c.thumbs, 11.0, 1.0),
     }
     let x = art.right() + 14.0;
     // Only a playlist plays from here; the button comes with the pointer.
     let play = match t {
         Tile::List(c) => Some((c, pos2(rect.right() - 30.0, rect.center().y))),
-        Tile::Place(..) => None,
+        Tile::Own(..) => None,
     };
     let room = rect.right() - x - if play.is_some() { 56.0 } else { 12.0 };
     match t {
@@ -129,7 +139,7 @@ fn tile(ui: &mut Ui, rect: Rect, i: usize, t: &Tile, accent: Color32, acts: &mut
     }
     if resp.clicked() {
         acts.push(match t {
-            Tile::Place(.., page) => Action::Go(page.clone()),
+            Tile::Own(.., page) => page.clone().map_or(Action::Surprise, Action::Go),
             Tile::List(c) => Action::Open(c.target.clone()),
         });
     }
@@ -147,6 +157,17 @@ mod tests {
             assert_eq!(greeting(Some(late)), tr!("home-good-evening"));
         }
         assert!(hour().is_none_or(|h| h < 24));
+    }
+
+    #[test]
+    fn a_surprise_is_never_whats_playing() {
+        let cards: Vec<Card> = ["PL1", "PL2", "PL3"]
+            .map(|id| Card { title: id.into(), subtitle: String::new(), thumbs: Vec::new(), target: Target::Playlist(id.into()), round: false, links: Vec::new(), album: None })
+            .into();
+        let playing = cards[1].target.clone();
+        let picked: Vec<_> = (0..4).map(|n| surprise(&cards, Some(&playing), n).unwrap().title.as_str()).collect();
+        assert_eq!(picked, ["PL1", "PL3", "PL1", "PL3"]);
+        assert!(surprise(&cards[1..2], Some(&playing), 7).is_none() && surprise(&[], None, 7).is_none());
     }
 
     #[test]

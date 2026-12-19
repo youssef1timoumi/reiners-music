@@ -275,7 +275,7 @@ struct DownloadButton: View {
             if store.isWaiting(song) {
                 ProgressView().accessibilityLabel("Downloading")
             } else if store.isDownloaded(song) {
-                Button { asking = true } label: { Image(systemName: "arrow.down.circle.fill").foregroundStyle(.red) }
+                Button { asking = true } label: { DownloadBadge(size: 22) }
                     .accessibilityLabel("Downloaded")
             } else {
                 Button { model.download([song]) } label: { Image(systemName: "arrow.down.circle") }

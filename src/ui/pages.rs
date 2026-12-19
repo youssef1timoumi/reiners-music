@@ -375,6 +375,12 @@ fn find_box_right(ui: &mut Ui, find: &mut ListFind, sel: &mut Selection, page: &
     find_tools(ui, find, sel, page, tracks, &[], false, false, &mut Vec::new(), true);
 }
 
+/// Whether [`find_box_right`] fits after the buttons already in its row: without the room,
+/// they go in a row of their own under it.
+fn find_box_fits(ui: &Ui) -> bool {
+    ui.available_width() >= super::find::BOX_W + SORT_W
+}
+
 /// The Sort button, then the find box; `right`: against the right edge of the row. Your own
 /// playlist (`saved` has its orders) gets YouTube Music's Sort, the rest the app's own;
 /// `busy`: it can't be sorted for now; `sorting`: because a sort of it is under way.
@@ -1772,6 +1778,7 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
                 return;
             }
             let Some(songs) = &app.downloads else { return };
+            let mut below = false;
             ui.horizontal(|ui| {
                 if !songs.is_empty() {
                     if pill(ui, crate::tr!("ui-play"), Some(icon::PLAY), true).clicked() {
@@ -1786,9 +1793,15 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
                 }
                 if !songs.is_empty() {
                     select_pill(ui, &mut app.selection, &app.page);
-                    find_box_right(ui, &mut app.find, &mut app.selection, &app.page, songs);
+                    below = !find_box_fits(ui);
+                    if !below {
+                        find_box_right(ui, &mut app.find, &mut app.selection, &app.page, songs);
+                    }
                 }
             });
+            if below {
+                ui.horizontal(|ui| find_tools(ui, &mut app.find, &mut app.selection, &app.page, songs, &[], false, false, &mut Vec::new(), false));
+            }
             // Side by side, as many to a line as fit at 280 wide or more.
             let mut cancel = None;
             let (gap, full) = (8.0, ui.available_width());
@@ -1838,6 +1851,7 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
                 ui.label(RichText::new(crate::tr!("nav-empty")).color(theme::text_dim()));
             }
             if !liked.is_empty() {
+                let mut below = false;
                 ui.horizontal(|ui| {
                     if pill(ui, crate::tr!("ui-play"), Some(icon::PLAY), true).clicked() {
                         app.actions.push(play_all(&app.find, &app.page, liked));
@@ -1846,8 +1860,14 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
                         app.actions.push(Action::Shuffle(liked.clone()));
                     }
                     select_pill(ui, &mut app.selection, &app.page);
-                    find_box_right(ui, &mut app.find, &mut app.selection, &app.page, liked);
+                    below = !find_box_fits(ui);
+                    if !below {
+                        find_box_right(ui, &mut app.find, &mut app.selection, &app.page, liked);
+                    }
                 });
+                if below {
+                    ui.horizontal(|ui| find_tools(ui, &mut app.find, &mut app.selection, &app.page, liked, &[], false, false, &mut Vec::new(), false));
+                }
                 ui.add_space(10.0);
             }
             list(ui, &rows, &app.liked, liked, true, plain, ListCtx { sel: &mut app.selection, find: &app.find, drag: &mut app.row_drag, movable: false, page: &app.page, own: false, album_artists: &[] }, &mut app.actions);

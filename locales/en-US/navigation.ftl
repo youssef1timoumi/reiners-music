@@ -80,3 +80,7 @@ home-welcome = Welcome back
 # Tiles that open the liked songs and the downloads.
 home-liked-music = Liked music
 home-downloads = Downloads
+# A tile that shuffles one of your playlists, picked at random.
+home-surprise = Surprise me
+# Shown when it starts. $name is the playlist.
+home-surprise-playing = Shuffling { $name }

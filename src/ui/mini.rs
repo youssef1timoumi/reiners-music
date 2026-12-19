@@ -1200,7 +1200,7 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
         Some(t) => paint_cover(ui, art, &t.thumbs, theme::thumb_radius() + 1.0, 1.0),
         None => {
             ui.painter().rect_filled(art, theme::thumb_radius() + 1.0, theme::glass_panel(0.08));
-            icon_at(ui, art.center(), icon::MUSIC, 28.0, theme::text_faint());
+            super::artwork::record(ui, art.center(), art.width() * 0.32);
         }
     }
     // The wheel over the cover sets the volume.
@@ -1550,7 +1550,7 @@ fn pill_row(app: &mut App, ui: &mut Ui, rect: Rect, reveal: f32, toast: Option<S
         Some(t) => paint_cover(ui, art, &t.thumbs, 16.0, 1.0),
         None => {
             ui.painter().rect_filled(art, 16.0, theme::glass_panel(0.08));
-            icon_at(ui, c, icon::MUSIC, 15.0, theme::text_faint());
+            super::artwork::record(ui, c, 12.0);
         }
     }
     app.volume_wheel.cover(ui, art, true);
@@ -2083,7 +2083,7 @@ fn card_body(app: &mut App, ui: &mut Ui, cr: Rect, now: f64) {
         Some(t) => paint_cover(ui, art, &t.thumbs, theme::thumb_radius() + 4.0, 1.0),
         None => {
             ui.painter().rect_filled(art, theme::thumb_radius() + 4.0, theme::glass_panel(0.08));
-            icon_at(ui, art.center(), icon::MUSIC, 26.0, theme::text_faint());
+            super::artwork::record(ui, art.center(), art.width() * 0.32);
         }
     }
     app.volume_wheel.cover(ui, art, false);
@@ -2417,7 +2417,7 @@ pub fn video_pip(app: &mut App, ui: &mut Ui, now: f64) {
             super::nowplaying::video_placeholder(ui, Rect::from_center_size(r.center(), fit), v, 0.0);
         }
         (None, None, Some(t)) => paint_cover(ui, Rect::from_center_size(r.center(), Vec2::splat(r.height() - 24.0)), &t.thumbs, theme::thumb_radius() + 2.0, 1.0),
-        (None, None, None) => icon_at(ui, r.center(), icon::MUSIC, 32.0, theme::text_faint()),
+        (None, None, None) => super::artwork::record(ui, r.center(), 32.0),
     }
 
     // The controls, while pointed at (or one has the keyboard).

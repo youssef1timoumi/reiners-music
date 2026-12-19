@@ -123,6 +123,14 @@ impl App {
                     target => self.backend.request(Req::PlayCollection { target }),
                 }
             }
+            Action::Surprise => {
+                let cards = self.library.as_ref().map(|l| l.playlists.as_slice()).or(self.sidebar_cache.as_deref()).unwrap_or_default();
+                let picked = super::welcome::surprise(cards, self.queue_source.as_ref(), getrandom::u64().unwrap_or_default());
+                if let Some((name, target)) = picked.map(|c| (c.title.clone(), c.target.clone())) {
+                    self.apply(Action::PlayCollection(target, true));
+                    self.toast(crate::tr!("home-surprise-playing", name = name.as_str()));
+                }
+            }
             // All of it here already: at once. Otherwise its songs are fetched in full first.
             Action::QueueCollection(Target::Album(id) | Target::Playlist(id), next) if self.opened(&id).is_some_and(|o| o.complete) => {
                 let tracks = self.opened(&id).map(|o| o.c.tracks.clone()).unwrap_or_default();

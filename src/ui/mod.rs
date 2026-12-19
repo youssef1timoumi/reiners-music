@@ -7,6 +7,7 @@ mod ab_loop;
 mod account;
 mod actions;
 mod arrive;
+mod artwork;
 mod autoscroll;
 mod bar_swipe;
 mod collections;
@@ -245,6 +246,8 @@ pub enum Action {
     /// A page's Shuffle button: its songs shuffled, with shuffle on.
     Shuffle(Vec<Track>),
     PlayCollection(Target, bool),
+    /// Shuffle one of the playlists, picked at random.
+    Surprise,
     /// An album's or playlist's songs after the current one (`true`), or at the end of the queue.
     QueueCollection(Target, bool),
     /// Click on a card: songs start a radio, everything else opens its page.

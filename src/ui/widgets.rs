@@ -761,10 +761,14 @@ fn cover_px_shown(ui: &Ui, rect: Rect, thumbs: &[Thumb], radius: f32, zoom: f32,
     if !ui.is_rect_visible(rect) {
         return true;
     }
+    if let Some((colors, glyph)) = super::artwork::stand_in(thumbs) {
+        super::artwork::cover(ui, rect, radius, colors, glyph);
+        return true;
+    }
     let px = fetch_px(px);
     ui.painter().rect_filled(rect, radius, theme::glass_panel(0.07));
     let Some(t) = pick_thumb(thumbs, px.min(544)) else {
-        icon_at(ui, rect.center(), icon::MUSIC, rect.width() * 0.3, theme::text_faint());
+        super::artwork::record(ui, rect.center(), rect.width() * 0.32);
         return false;
     };
     let mut uv = t.square_uv();
@@ -809,6 +813,10 @@ pub fn paint_cover_corners(ui: &Ui, rect: Rect, thumbs: &[Thumb], corners: Corne
 
 /// Paint the cover cropped to fill `rect` (any aspect), tinted, for full-bleed backdrops.
 pub fn paint_cover_fill(ui: &Ui, rect: Rect, thumbs: &[Thumb], tint: Color32) {
+    if let Some((colors, _)) = super::artwork::stand_in(thumbs) {
+        super::artwork::backdrop(ui, rect, colors, tint);
+        return;
+    }
     let ppp = ui.ctx().pixels_per_point();
     let px = fetch_px((rect.width().max(rect.height()) * ppp) as u32).clamp(200, 1200);
     let Some(t) = pick_thumb(thumbs, px) else { return };
@@ -974,21 +982,13 @@ pub fn kept_downloaded(ui: &Ui, target: &Target) -> bool {
 pub const DOWNLOAD_MARK_W: f32 = 18.0;
 
 /// The mark of a downloaded song or a playlist kept downloaded, at the start of a line
-/// whose middle is `y`: an arrow down in a filled circle, as other music apps show it.
-/// `alpha` fades it with the line it's on.
+/// whose middle is `y`. `alpha` fades it with the line it's on.
 pub fn download_mark(ui: &Ui, x: f32, y: f32, alpha: f32) {
-    let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
-    let c = pos2(x + 6.5, y);
-    ui.painter().circle_filled(c, 6.5, theme::with_alpha(accent, alpha));
-    // Dark or white, whichever reads better on the accent.
-    let ink = egui::Stroke::new(1.4, theme::with_alpha(theme::on_fill(accent), alpha));
-    ui.painter().line_segment([c + vec2(0.0, -3.5), c + vec2(0.0, 3.2)], ink);
-    ui.painter().line(vec![c + vec2(-2.8, 0.6), c + vec2(0.0, 3.4), c + vec2(2.8, 0.6)], ink);
+    super::artwork::download_badge(ui, pos2(x + 6.5, y), alpha);
 }
 
-/// While the album or playlist `id` downloads, its whole cover darkens, then the darkness
-/// recedes from the bottom with the progress, so more and more of the picture shows in its
-/// true colours. When the download ends what's left of it fades away.
+/// While the album or playlist `id` downloads, its cover darkens under a ring that fills
+/// with the progress. When the download ends both fade away.
 pub fn download_veil(ui: &Ui, img: Rect, radius: f32, id: &str) {
     let ctx = ui.ctx();
     let runs = ctx.data(|d| d.get_temp::<std::sync::Arc<Vec<(String, f32)>>>(egui::Id::unique("download-progress")));
@@ -1011,12 +1011,8 @@ pub fn download_veil(ui: &Ui, img: Rect, radius: f32, id: &str) {
         return;
     }
     ctx.data_mut(|d| d.insert_temp(held, p));
-    if p >= 0.999 {
-        return;
-    }
-    let y = egui::lerp(img.bottom()..=img.top(), p);
-    // The cover's own rounded shape, dimmed above the progress; the contrast is the edge.
-    ui.painter().with_clip_rect(Rect::from_min_max(img.min, pos2(img.right(), y))).rect_filled(img, radius, theme::shade(0.62 * on));
+    ui.painter().rect_filled(img, radius, theme::shade(0.55 * on));
+    super::artwork::progress_ring(ui, img, p, on);
 }
 
 /// A card's menu. `pin`: whether the playlist is pinned, where pinning it is offered.
@@ -1554,9 +1550,9 @@ pub fn pause_bars(ui: &Ui, center: Pos2, r: f32, color: Color32) {
     }
 }
 
-/// The playing row's bars: three rounded bars rising and falling at their own slow
-/// pace, settling low when paused. They tell the frame pacing they're on screen, so
-/// they move at a steady rate instead of the page's slower one.
+/// The playing row's bars: a small sound wave, four rounded bars growing both ways from
+/// the middle at their own slow pace, settling into dots when paused. They tell the frame
+/// pacing they're on screen, so they move at a steady rate instead of the page's slower one.
 pub fn equalizer(ui: &Ui, rect: Rect, time: f64, playing: bool, color: Color32) {
     let ctx = ui.ctx();
     let on = theme::anim_bool(ctx, ui.scope_id().with("eq"), playing, 0.35);
@@ -1566,22 +1562,21 @@ pub fn equalizer(ui: &Ui, rect: Rect, time: f64, playing: bool, color: Color32) 
     }
     let px = ctx.pixels_per_point();
     let snap = |v: f32| (v * px).round() / px;
-    let bar_w = snap((rect.width() * 0.22).max(2.0));
-    let gap = snap(bar_w * 0.75);
-    let total = bar_w * 3.0 + gap * 2.0;
-    let left = snap(rect.center().x - total / 2.0);
+    // Two slow waves per bar, so the motion doesn't visibly repeat, and how tall it gets:
+    // the middle ones lead.
+    const WAVES: [(f32, f32, f32, f32); 4] = [(4.1, 2.3, 0.0, 0.7), (3.3, 5.2, 1.9, 1.0), (4.7, 2.9, 3.7, 0.9), (3.7, 4.4, 5.3, 0.6)];
+    let bar_w = snap((rect.width() * 0.15).max(2.0));
+    let gap = snap(bar_w * 0.8);
+    let left = snap(rect.center().x - (bar_w * 4.0 + gap * 3.0) / 2.0);
     let t = time as f32;
-    // Two slow waves per bar, so the motion doesn't visibly repeat.
-    const WAVES: [(f32, f32, f32); 3] = [(4.1, 2.3, 0.0), (3.3, 5.2, 1.9), (4.7, 2.9, 3.7)];
-    for (i, (a, b, off)) in WAVES.into_iter().enumerate() {
+    for (i, (a, b, off, tall)) in WAVES.into_iter().enumerate() {
         let wave = 0.5 + 0.3 * (t * a + off).sin() + 0.2 * (t * b + off * 1.7).sin();
-        let rest = [0.35, 0.6, 0.45][i];
-        let amp = rest + (0.3 + 0.7 * wave.clamp(0.0, 1.0) - rest) * on;
+        let amp = (0.25 + 0.75 * wave.clamp(0.0, 1.0)) * tall * on;
         // The height stays fractional (and the rect unrounded): whole-pixel steps
         // read as stutter on bars this small.
         let h = (rect.height() * amp).max(bar_w);
         let x = left + i as f32 * (bar_w + gap);
-        let bar = Rect::from_min_max(pos2(x, snap(rect.bottom()) - h), pos2(x + bar_w, snap(rect.bottom())));
+        let bar = Rect::from_min_max(pos2(x, rect.center().y - h / 2.0), pos2(x + bar_w, rect.center().y + h / 2.0));
         ui.painter().add(egui::epaint::RectShape::filled(bar, bar_w / 2.0, color).with_round_to_pixels(false));
     }
 }

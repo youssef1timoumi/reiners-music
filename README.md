@@ -20,6 +20,10 @@
   </p>
 </div>
 
+<p align="center">
+  <img src="docs/readme/hero.jpg" alt="Reiner's Music: Home with its tiles and mixes, and the player with word-by-word lyrics over the song's colors" width="100%">
+</p>
+
 > Reiner's Music is based on [ytm-rs](https://github.com/grapedjuice/ytm-rs) by GrapeJuice, and like it
 > is free software under the [GPL-3.0](LICENSE). It is not affiliated with, or endorsed by, ytm-rs,
 > YouTube or Google. See [Credits](#credits).
@@ -30,12 +34,17 @@
 - Your YouTube Music home, mixes, library, search, charts and new releases, from YouTube Music's own web API.
 - Queue, radio, shuffle and smart shuffle, repeat, gapless playback and crossfade, a sleep timer.
 - Volume normalization, a 10-band equalizer, speed and pitch, slowed + reverb.
+- **Surprise me** on Home shuffles one of your playlists, picked at random.
 - Downloads as tagged `.m4a` or `.opus` files with cover art and lyrics, which play offline. Playlists can stay downloaded, picking up songs added later.
 - Play on this computer, AirPlay and Chromecast speakers, or your phone.
 
 **Look and sing along**
 - Synced, word-by-word lyrics from several sources, with translations and romanization.
 - An animated album-art background, 30 themes, light and dark, your own colors and fonts.
+
+<p align="center">
+  <img src="docs/readme/themes.jpg" alt="Four of the themes in the player: Spinning Record, Apple Music, Spicy and Material 3" width="100%">
+</p>
 
 **Together**
 - **Your phone:** the iPhone and Android apps control the computer, play on the phone, keep playlists for offline, and move the music between the two. See [Your phone](#your-phone).
@@ -44,6 +53,12 @@
 
 **Desktop**
 - System media keys and controls, a tray icon, a mini player, notifications, 21 languages, touch screens, proxies, and updates in the background.
+
+<p align="center">
+  <img src="docs/readme/features.jpg" alt="Downloads with the queue open, and Home in light mode" width="100%">
+</p>
+
+<p align="center"><sub>The app itself, with a made-up library: the artists, covers and lyrics in these pictures are invented.</sub></p>
 
 ## Install
 
@@ -62,6 +77,10 @@ Reiner's Music updates itself from this repository's releases (Settings › Abou
 Reiner's Music collects nothing about you. [Privacy](PRIVACY.md) lists every service it talks to, and why.
 
 ## Your phone
+
+<p align="center">
+  <img src="docs/readme/phone.jpg" alt="The phone app: library, a playlist, the player, synced lyrics and downloads" width="100%">
+</p>
 
 The phone apps link to Reiner's Music on your computer, which has your YouTube Music account:
 

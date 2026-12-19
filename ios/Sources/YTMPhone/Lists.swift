@@ -9,6 +9,15 @@ struct Cover: View {
     var corner: CGFloat?
 
     var body: some View {
+        Group {
+            if url?.contains("/images/pbg/liked-music") == true { LikedArt() } else { picture }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: corner ?? (size == nil ? 14 : 6), style: .continuous))
+        .accessibilityHidden(true)
+    }
+
+    private var picture: some View {
         AsyncImage(url: songID.flatMap { store.cover($0) } ?? url.flatMap { URL(string: $0) }) { image in
             image.resizable().scaledToFill()
         } placeholder: {
@@ -17,9 +26,50 @@ struct Cover: View {
                 Image(systemName: "music.note").foregroundStyle(.secondary)
             }
         }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: corner ?? (size == nil ? 14 : 6), style: .continuous))
-        .accessibilityHidden(true)
+    }
+}
+
+/// The app's own colors, the same as on the computer.
+enum Art {
+    static let liked = [Color(red: 1, green: 0.24, blue: 0.33), Color(red: 1, green: 0.54, blue: 0.24)]
+    static let downloads = [Color(red: 0.35, green: 0.34, blue: 0.84), Color(red: 0.25, green: 0.61, blue: 1)]
+}
+
+/// Liked Music's cover, as the computer draws it: a heart echoing outward.
+struct LikedArt: View {
+    var body: some View {
+        LinearGradient(colors: Art.liked, startPoint: .topLeading, endPoint: .bottomTrailing)
+            .overlay {
+                GeometryReader { at in
+                    ZStack {
+                        ForEach([(0.86, 0.1), (0.64, 0.16), (0.4, 1)], id: \.0) { size, alpha in
+                            Image(systemName: "heart.fill")
+                                .resizable().scaledToFit()
+                                .frame(width: at.size.width * size)
+                                .foregroundStyle(.white.opacity(alpha))
+                        }
+                    }
+                    .frame(width: at.size.width, height: at.size.height)
+                }
+            }
+    }
+}
+
+/// What marks something downloaded: an arrow landing in its tray.
+struct DownloadBadge: View {
+    var size: CGFloat = 14
+
+    var body: some View {
+        Image(systemName: "arrow.down.to.line")
+            .font(.system(size: size * 0.6, weight: .heavy))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(
+                LinearGradient(colors: Art.liked, startPoint: .bottomTrailing, endPoint: .topLeading),
+                in: RoundedRectangle(cornerRadius: size * 0.32, style: .continuous)
+            )
+            .accessibilityElement()
+            .accessibilityLabel("Downloaded")
     }
 }
 
@@ -49,8 +99,7 @@ struct SongRow: View {
                     Text(song.title).lineLimit(1).foregroundStyle(model.current?.id == song.id ? Color.red : Color.primary)
                     HStack(spacing: 4) {
                         if store.isDownloaded(song) {
-                            Image(systemName: "arrow.down.circle.fill").font(.caption2).foregroundStyle(.red)
-                                .accessibilityLabel("Downloaded")
+                            DownloadBadge()
                         }
                         Text(song.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                     }
@@ -190,16 +239,13 @@ struct ListTile: View {
         .contentShape(Rectangle())
     }
 
-    /// Downloaded: a red tick, or how many are here so far.
+    /// Downloaded: the badge, or how many are here so far.
     @ViewBuilder private var badge: some View {
         if let list = store.savedList(card.id) {
             let (here, of) = store.progress(list)
             Group {
                 if here >= of {
-                    Image(systemName: "arrow.down.circle.fill")
-                        .font(.title3)
-                        .foregroundStyle(.white, .red)
-                        .accessibilityLabel("Downloaded")
+                    DownloadBadge(size: 22)
                 } else {
                     Label("\(here)/\(of)", systemImage: "arrow.down")
                         .font(.caption2.weight(.bold))
@@ -343,10 +389,10 @@ struct LibraryView: View {
         let quick = Array((library?.playlists ?? []).filter { $0.id != "LM" && $0.id != "VLLM" }.prefix(3))
         return LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
             NavigationLink { songs(liked) } label: {
-                Shortcut(title: "Liked music", icon: "heart.fill", colors: [.purple, .blue])
+                Shortcut(title: "Liked music", icon: "heart.fill", colors: Art.liked)
             }
             NavigationLink { DownloadsView() } label: {
-                Shortcut(title: "Downloads", icon: "arrow.down", colors: [.red, .orange], count: store.downloaded.count)
+                Shortcut(title: "Downloads", icon: "arrow.down", colors: Art.downloads, count: store.downloaded.count)
             }
             NavigationLink {
                 FetchedSongs(title: "Songs on your computer", key: "pc-downloads") { SongList(songs: try await $0.downloads()) }
