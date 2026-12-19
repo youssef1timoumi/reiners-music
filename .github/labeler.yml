@@ -78,7 +78,7 @@
 
 "area: website":
   - changed-files:
-      - any-glob-to-any-file: [site/**, .github/workflows/pages.yml]
+      - any-glob-to-any-file: [site/**]
 
 # A feature that also updates the README is still a feature.
 documentation:

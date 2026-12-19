@@ -34,7 +34,6 @@ import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Link
@@ -233,8 +232,8 @@ private fun Shortcuts(library: Library?) {
     val nav = LocalNav.current
     val store = LocalModel.current.store
     val tiles = buildList<@Composable (Modifier) -> Unit> {
-        add { Shortcut("Liked music", it, Icons.Rounded.Favorite, listOf(Color(0xFFBF5AF2), Blue)) { nav.open(Page.Songs(ListCard("playlist", "LM", "Liked music"))) } }
-        add { Shortcut("Downloads", it, Icons.Rounded.Download, listOf(Accent, Orange), count = store.downloaded.size) { nav.open(Page.Downloads) } }
+        add { Shortcut("Liked music", it, Icons.Rounded.Favorite, LikedColors) { nav.open(Page.Songs(ListCard("playlist", "LM", "Liked music"))) } }
+        add { Shortcut("Downloads", it, Icons.Rounded.Download, DownloadColors, count = store.downloaded.size) { nav.open(Page.Downloads) } }
         add { Shortcut("On your computer", it, Icons.Rounded.Computer, listOf(Color(0xFF40C8E0), Green)) { nav.open(Page.PCDownloads) } }
         library?.playlists.orEmpty().filter { !it.isLiked }.take(3).forEach { card ->
             add { Shortcut(card.title, it, cover = card.cover) { nav.open(Page.Songs(card)) } }
@@ -278,14 +277,14 @@ fun ListTile(card: ListCard, modifier: Modifier = Modifier, rename: (() -> Unit)
     ) {
         Box {
             Cover(card.cover, modifier = Modifier.fillMaxWidth().aspectRatio(1f), corner = 10.dp)
-            // Downloaded: a red tick, or how many are here so far.
+            // Downloaded: the badge, or how many are here so far.
             store.savedList(card.id)?.let { list ->
                 val here = list.songs.count(store::isDownloaded)
                 Row(
                     Modifier.align(Alignment.BottomEnd).padding(6.dp).background(Accent, CircleShape).padding(horizontal = 6.dp, vertical = 3.dp),
                     Arrangement.spacedBy(3.dp), Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Rounded.DownloadForOffline, "Downloaded", Modifier.size(16.dp), tint = Color.White)
+                    DownloadBadge(16.dp)
                     if (here < list.songs.size) Text("$here/${list.songs.size}", fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Bold)
                 }
             }

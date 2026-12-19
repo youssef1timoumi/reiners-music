@@ -33,7 +33,6 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
@@ -256,7 +255,7 @@ private fun DownloadButton(song: Song) {
     var asking by remember(song.id) { mutableStateOf(false) }
     when {
         store.isWaiting(song) -> Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { Spinner() }
-        store.isDownloaded(song) -> IconButton({ asking = true }) { Icon(Icons.Rounded.DownloadForOffline, "Downloaded", tint = Accent) }
+        store.isDownloaded(song) -> IconButton({ asking = true }) { DownloadBadge(22.dp) }
         else -> IconButton({ model.download(listOf(song)) }) { Icon(Icons.Rounded.Download, "Download") }
     }
     if (asking) Confirm("Remove the download?", "${song.title} won't play without your computer anymore.", "Remove download", { asking = false }) { store.delete(listOf(song)) }

@@ -1,6 +1,5 @@
 package music.reiners.app.model
 
-import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -13,6 +12,10 @@ import kotlinx.coroutines.withTimeout
 import music.reiners.link.ListCard
 import music.reiners.link.PairLink
 import music.reiners.link.Song
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,7 +23,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
-import java.net.InetSocketAddress
+import java.net.InetAddress
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 
@@ -79,30 +82,31 @@ class AppModelTest {
     @Volatile private var state = """{"title":"","queue":[],"asks":[],"handoff":0,"computer":"PC"}"""
 
     @Volatile private var songTakes = 0L
-    private val pc = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
-        executor = Executors.newCachedThreadPool()
-        createContext("/") { x ->
-            val body = x.requestBody.readBytes().decodeToString()
-            val path = x.requestURI.path
-            if (path != "/v1/state") asked += "$path $body"
-            if (path.startsWith("/v1/song/")) Thread.sleep(songTakes)
-            val said = when {
-                path == "/v1/state" -> state
-                path.startsWith("/v1/song/") -> "0000ftypM4A "
-                path == "/v1/lyrics" -> """{"lines":[{"t":0,"d":1,"text":"la"}],"synced":true}"""
-                path == "/v1/outputs" -> """{"outputs":[{"id":"","name":"Default speaker","kind":"default"},{"id":"hp","name":"Headphones","kind":"card"}],"current":""}"""
-                else -> """{"ok":true}"""
-            }
-            x.sendResponseHeaders(200, said.length.toLong())
-            x.responseBody.use { it.write(said.toByteArray()) }
+    // Android's own classes have no HttpServer, which the tests compile against too.
+    private val pc = MockWebServer().apply {
+        dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = answer(request.requestUrl!!.encodedPath, request.body.readUtf8())
         }
-        start()
+        start(InetAddress.getByName("127.0.0.1"), 0)
+    }
+
+    private fun answer(path: String, body: String): MockResponse {
+        if (path != "/v1/state") asked += "$path $body"
+        if (path.startsWith("/v1/song/")) Thread.sleep(songTakes)
+        val said = when {
+            path == "/v1/state" -> state
+            path.startsWith("/v1/song/") -> "0000ftypM4A "
+            path == "/v1/lyrics" -> """{"lines":[{"t":0,"d":1,"text":"la"}],"synced":true}"""
+            path == "/v1/outputs" -> """{"outputs":[{"id":"","name":"Default speaker","kind":"default"},{"id":"hp","name":"Headphones","kind":"card"}],"current":""}"""
+            else -> """{"ok":true}"""
+        }
+        return MockResponse().setBody(said)
     }
 
     @After fun end() {
         scope.cancel()
         thread.close()
-        pc.stop(0)
+        pc.shutdown()
         root.deleteRecursively()
     }
 
@@ -113,7 +117,7 @@ class AppModelTest {
     }
 
     private suspend fun link(m: AppModel) {
-        m.accept(PairLink(listOf("127.0.0.1"), pc.address.port, key))
+        m.accept(PairLink(listOf("127.0.0.1"), pc.port, key))
         until { m.connected }
     }
 

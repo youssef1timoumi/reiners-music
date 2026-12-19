@@ -30,7 +30,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.DownloadForOffline
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
@@ -60,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -142,11 +143,32 @@ fun clock(seconds: Double): String {
 @Composable
 fun Cover(url: String?, songId: String? = null, modifier: Modifier = Modifier, corner: Dp = 6.dp) {
     val store = LocalModel.current.store
+    if (url?.contains("/images/pbg/liked-music") == true) return LikedArt(modifier.clip(RoundedCornerShape(corner)))
     Box(modifier.clip(RoundedCornerShape(corner)).background(Color(0xFF2C2C2E)), contentAlignment = Alignment.Center) {
         Icon(Icons.Rounded.MusicNote, null, tint = Dim)
         AsyncImage(songId?.let(store::cover) ?: url, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
     }
 }
+
+/** The app's own colors, the same as on the computer. */
+val LikedColors = listOf(Color(0xFFFF3D55), Color(0xFFFF8A3D))
+val DownloadColors = listOf(Color(0xFF5856D6), Color(0xFF409CFF))
+
+/** Liked Music's cover, as the computer draws it: a heart echoing outward. */
+@Composable
+private fun LikedArt(modifier: Modifier) =
+    Box(modifier.background(Brush.linearGradient(LikedColors)), contentAlignment = Alignment.Center) {
+        for ((size, alpha) in listOf(0.95f to 0.1f, 0.72f to 0.16f, 0.46f to 1f)) {
+            Icon(Icons.Rounded.Favorite, null, Modifier.fillMaxSize(size), tint = Color.White.copy(alpha = alpha))
+        }
+    }
+
+/** What marks something downloaded: an arrow landing in its tray. */
+@Composable
+fun DownloadBadge(size: Dp = 14.dp) =
+    Box(Modifier.size(size).background(Brush.linearGradient(LikedColors.reversed()), RoundedCornerShape(size * 0.32f)), contentAlignment = Alignment.Center) {
+        Icon(Icons.Rounded.Download, "Downloaded", Modifier.fillMaxSize(0.86f), tint = Color.White)
+    }
 
 @Composable
 fun Small(text: String, modifier: Modifier = Modifier, color: Color = Dim, align: TextAlign? = null, lines: Int = Int.MAX_VALUE) =
@@ -286,7 +308,7 @@ fun SongRow(song: Song, modifier: Modifier = Modifier, remove: (() -> Unit)? = n
         Column(Modifier.weight(1f)) {
             Text(song.title, color = if (now) Accent else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (here) Icon(Icons.Rounded.DownloadForOffline, "Downloaded", Modifier.size(14.dp), tint = Accent)
+                if (here) DownloadBadge()
                 Small(song.artist, lines = 1)
             }
         }
