@@ -36,7 +36,7 @@
 - Volume normalization, a 10-band equalizer, speed and pitch, slowed + reverb.
 - **Surprise me** on Home shuffles one of your playlists, picked at random.
 - Downloads as tagged `.m4a` or `.opus` files with cover art and lyrics, which play offline. Playlists can stay downloaded, picking up songs added later.
-- Play on this computer, AirPlay and Chromecast speakers, or your phone.
+- Play on this computer, AirPlay and Chromecast speakers, your phone, or a [Discord voice channel](#play-on-discord).
 
 **Look and sing along**
 - Synced, word-by-word lyrics from several sources, with translations and romanization.
@@ -101,6 +101,21 @@ Away from home, install [Tailscale](https://tailscale.com) on both and sign in t
 
 **On an iPhone**, you build the app and install it yourself, as it isn't on the App Store. It takes a computer with Windows or Linux, a cable, a free Apple account and [xtool](https://github.com/xtool-org/xtool); no Mac. With a free account, Apple makes the app stop opening after 7 days: you install it again over the old one, and your downloads stay. [The iPhone guide](ios/README.md#install-it-with-xtool) goes through it step by step.
 
+## Play on Discord
+
+Reiner's AI, a Discord bot, joins your voice channel and plays your music there. Your server needs the bot: add it from [reinersbot.space](https://reinersbot.space).
+
+1. Join a voice channel and type `/music`. Only you see the key it gives you.
+2. In Reiner's Music, click **Play on**, then **Voice channel…**, and paste the key.
+3. Pick your channel. What you play on the computer now plays there.
+
+- **A whole playlist:** right-click it and pick **Play on Discord**. Your own music stays on your computer, and once the songs are sent you can close the app: the bot plays on.
+- **From the chat:** `reiskip`, `reipause` and `reistop` control a playlist.
+- **The key** works for 12 hours, in that voice channel, while you're in it. The app forgets it when you close it.
+- **For server managers:** `/music access` keeps keys to people with a role named DEV, or gives them to everyone in a voice channel.
+
+It's new, so expect a few bugs: [tell us](https://github.com/youssef1timoumi/reiners-music/issues) about them.
+
 ## Your own server
 
 Reiner's Music can also run without a window on a server you own (`reiners-music --serve`), so your phone can search and download with your computer off, and a few people you trust can use it too, each with a key of their own. See [`deploy/README.md`](deploy/README.md).
@@ -119,6 +134,7 @@ Some parts use services you run yourself; give their addresses when you build (a
 | --- | --- |
 | `REINERS_DISCORD_CLIENT_ID` | Discord status, through your own [Discord application](https://discord.com/developers/applications) (its application ID, never a token) |
 | `REINERS_DEFAULT_SERVER` | The server offered for **Sign in with Google**, as `https://example.com/music` |
+| `REINERS_DISCORD_OUT` | `1` for [Play on Discord](#play-on-discord), through the bot behind the server above |
 | `REINERS_JAM_SERVER` | Jam: the worker in [`server/`](server/README.md), deployed to your Cloudflare account |
 | `REINERS_LYRICS_SERVER` | Better Lyrics' sources: the worker in [`lyrics-server/`](lyrics-server/README.md) |
 | `YTM_LASTFM_API_KEY`, `YTM_LASTFM_API_SECRET` | Last.fm scrobbling, with your [Last.fm API account](https://www.last.fm/api/account/create) |

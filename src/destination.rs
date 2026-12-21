@@ -9,23 +9,26 @@
 
 use std::time::Duration;
 
-use crate::{airplay, chromecast};
+use crate::{airplay, chromecast, discord_bridge, discord_voice};
 
 /// A system network speakers play by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     AirPlay,
     Chromecast,
+    /// A Discord voice channel: listed by `discord_bridge`, not found on the network.
+    Discord,
 }
 
 impl Kind {
     /// Most wanted first: a speaker found several ways plays the first of them it has.
-    pub const ALL: [Self; 2] = [Self::AirPlay, Self::Chromecast];
+    pub const ALL: [Self; 3] = [Self::AirPlay, Self::Chromecast, Self::Discord];
 
     fn key(self) -> &'static str {
         match self {
             Self::AirPlay => "airplay",
             Self::Chromecast => "chromecast",
+            Self::Discord => "discord",
         }
     }
 
@@ -38,6 +41,7 @@ impl Kind {
         match self {
             Self::AirPlay => "AirPlay",
             Self::Chromecast => "Chromecast",
+            Self::Discord => "Discord",
         }
     }
 
@@ -45,6 +49,7 @@ impl Kind {
         match self {
             Self::AirPlay => crate::theme::icon::AIRPLAY,
             Self::Chromecast => crate::theme::icon::CAST,
+            Self::Discord => crate::theme::icon::MONITOR_SPEAKER,
         }
     }
 
@@ -53,6 +58,7 @@ impl Kind {
         match self {
             Self::AirPlay => airplay::LATENCY,
             Self::Chromecast => chromecast::LATENCY,
+            Self::Discord => discord_voice::LATENCY,
         }
     }
 }
@@ -105,6 +111,12 @@ impl Destination {
         }
     }
 
+    /// What to save for the next launch: not a Discord channel, which the bot would join
+    /// without being asked.
+    pub fn saved(&self) -> String {
+        if self.kind() == Some(Kind::Discord) { String::new() } else { self.key() }
+    }
+
     pub fn kind(&self) -> Option<Kind> {
         match self {
             Self::Local(_) => None,
@@ -135,6 +147,7 @@ impl Destination {
 pub enum Way {
     AirPlay(airplay::Speaker),
     Chromecast(chromecast::Speaker),
+    Discord(discord_voice::Speaker),
 }
 
 impl Way {
@@ -142,6 +155,7 @@ impl Way {
         match self {
             Self::AirPlay(_) => Kind::AirPlay,
             Self::Chromecast(_) => Kind::Chromecast,
+            Self::Discord(_) => Kind::Discord,
         }
     }
 }
@@ -210,9 +224,25 @@ pub fn receivers() -> Vec<Receiver> {
     all
 }
 
-/// The speakers of `members` that are on the network, if all are.
+/// The Discord voice channels listed: apart from `receivers`, which are on the network.
+pub fn voice_channels() -> Vec<Receiver> {
+    discord_bridge::speakers().into_iter().map(|s| Receiver { id: s.id.clone(), name: s.name.clone(), ways: vec![Way::Discord(s)] }).collect()
+}
+
+impl Receiver {
+    /// The voice channel this is, if it's one.
+    pub fn discord(&self) -> Option<discord_voice::Speaker> {
+        self.ways.iter().find_map(|w| match w {
+            Way::Discord(s) => Some(s.clone()),
+            _ => None,
+        })
+    }
+}
+
+/// The speakers of `members` that are on the network (or Discord), if all are.
 pub fn find_all(members: &[String]) -> Option<Vec<Receiver>> {
-    let all = receivers();
+    let mut all = receivers();
+    all.extend(voice_channels());
     members.iter().map(|m| all.iter().find(|r| &r.id == m).cloned()).collect()
 }
 
@@ -220,6 +250,7 @@ pub fn find_all(members: &[String]) -> Option<Vec<Receiver>> {
 pub enum Session {
     AirPlay(Box<airplay::Session>),
     Chromecast(Box<chromecast::Session>),
+    Discord(Box<discord_voice::Session>),
 }
 
 impl Session {
@@ -237,6 +268,10 @@ impl Session {
                 let Some(Way::Chromecast(speaker)) = members.iter().find_map(|r| r.way(kind)) else { anyhow::bail!("no Chromecast speaker") };
                 chromecast::Session::connect(speaker).map(Box::new).map(Self::Chromecast)
             }
+            Kind::Discord => {
+                let Some(Way::Discord(speaker)) = members.iter().find_map(|r| r.way(kind)) else { anyhow::bail!("no voice channel") };
+                discord_voice::Session::connect(speaker).map(Box::new).map(Self::Discord)
+            }
         }
     }
 
@@ -245,6 +280,8 @@ impl Session {
         match self {
             Self::AirPlay(s) => s.volume(),
             Self::Chromecast(s) => s.volume(),
+            // Full, as it starts: everyone listening has a slider of their own in Discord.
+            Self::Discord(_) => Some(1.0),
         }
     }
 
@@ -257,6 +294,7 @@ impl Session {
         match self {
             Self::AirPlay(s) => s.play(source, lost).map(Stream::AirPlay),
             Self::Chromecast(s) => s.play(source, has_track, lost).map(Stream::Chromecast),
+            Self::Discord(s) => s.play(source, discord_voice::now_here(), lost).map(Stream::Discord),
         }
     }
 }
@@ -266,6 +304,7 @@ pub fn describe(kind: Kind, e: &anyhow::Error) -> String {
     match kind {
         Kind::AirPlay => airplay::describe(e),
         Kind::Chromecast => chromecast::describe(e),
+        Kind::Discord => discord_voice::describe(e),
     }
 }
 
@@ -273,6 +312,7 @@ pub fn describe(kind: Kind, e: &anyhow::Error) -> String {
 pub enum Stream {
     AirPlay(airplay::Stream),
     Chromecast(chromecast::Stream),
+    Discord(discord_voice::Stream),
 }
 
 impl Stream {
@@ -281,6 +321,7 @@ impl Stream {
         match self {
             Self::AirPlay(s) => s.flush(),
             Self::Chromecast(s) => s.flush(),
+            Self::Discord(s) => s.flush(),
         }
     }
 
@@ -290,21 +331,21 @@ impl Stream {
         match self {
             Self::AirPlay(s) => s.pauses(),
             // A flush starts it over, as quick as a pause of its own would be.
-            Self::Chromecast(_) => false,
+            Self::Chromecast(_) | Self::Discord(_) => false,
         }
     }
 
     pub fn pause(&self) {
         match self {
             Self::AirPlay(s) => s.pause(),
-            Self::Chromecast(_) => {}
+            Self::Chromecast(_) | Self::Discord(_) => {}
         }
     }
 
     pub fn resume(&self) {
         match self {
             Self::AirPlay(s) => s.resume(),
-            Self::Chromecast(_) => {}
+            Self::Chromecast(_) | Self::Discord(_) => {}
         }
     }
 
@@ -313,6 +354,7 @@ impl Stream {
         match self {
             Self::AirPlay(s) => s.set_volume(v),
             Self::Chromecast(s) => s.set_volume(v),
+            Self::Discord(s) => s.set_volume(v),
         }
     }
 }
@@ -352,5 +394,10 @@ mod tests {
         assert_eq!(Destination::parse("remote:sonos:rincon_5caafd0a1b2c"), Destination::Local(None));
         let pair = Destination::Remote { kind: Kind::Chromecast, members: vec!["0123456789abcdef0123456789abcdef".into()] };
         assert_eq!(Destination::parse(&pair.key()), pair);
+        assert_eq!(pair.saved(), pair.key());
+        // Opening the app never sends the bot into a voice channel.
+        let voice = Destination::Remote { kind: Kind::Discord, members: vec!["123456789012345678-223456789012345678".into()] };
+        assert_eq!(Destination::parse(&voice.key()), voice);
+        assert_eq!(Destination::parse(&voice.saved()), Destination::Local(None));
     }
 }

@@ -310,6 +310,8 @@ pub enum Action {
     /// Download an album or playlist (fetched whole when the songs are `None`), or a
     /// selection (no target), by its name.
     DownloadMany(Option<Target>, String, Option<Vec<Track>>),
+    /// Ask which Discord voice channel to play a whole playlist or album in, by its name.
+    PlayOnDiscord(Target, String),
     /// Take a song's file out of the downloads folder.
     DeleteDownload(Track),
     /// Stop a download of many songs, by its `DownloadRun::key`.
@@ -373,8 +375,21 @@ enum Dialog {
     Collaborate { id: String, info: Option<crate::ytm::Collaboration>, busy: bool, confirm_off: bool },
     /// A song's length and credits (`track`).
     SongInfo { track: Track, credits: SongCredits },
+    /// Which voice channel to play `title` in, by itself. `opened` till it's been drawn.
+    /// Picks a voice channel, for `list` or else for what plays here. The key comes first.
+    PlayOnDiscord { list: Option<(Target, String)>, opened: bool },
+    /// `next` would end the playlist playing on Discord.
+    ConfirmDiscord { next: DiscordNext },
     /// An album's or playlist's description, in full under its `title`.
     Description { title: String, text: String },
+}
+
+/// What takes the place of the playlist playing on Discord.
+#[derive(Clone)]
+enum DiscordNext {
+    List { target: Box<Target>, title: String, speaker: crate::discord_voice::Speaker },
+    /// What plays here.
+    Output { to: crate::destination::Destination, name: String },
 }
 
 /// Song info's credits: none to ask for (an upload), on their way, or as they came.
@@ -490,6 +505,14 @@ pub struct App {
     sent_to: Option<(String, std::time::Instant)>,
     /// When the phone was asked to give the music back: with no answer, it's taken.
     taking_back: Option<std::time::Instant>,
+    /// Play on › Discord, with a key from Reiner's AI.
+    discord_out: crate::discord_bridge::Bridge,
+    /// A playlist playing on Discord by itself.
+    discord_list: crate::discord_playlist::Player,
+    /// The Discord key being typed in Settings.
+    discord_key: String,
+    /// The song last heard there, and whether the one before it was skipped.
+    discord_heard: (Option<integrations::Heard>, bool),
     phone_enabled: bool,
     /// When the phone was last told what plays.
     phone_told: Option<std::time::Instant>,
@@ -1095,6 +1118,8 @@ impl App {
         let phone_enabled = get("phone_enabled").is_some_and(|v| v == "1");
         let phone = crate::phone::Phone::new(backend.clone());
         let account = crate::account::Account::new(backend.clone());
+        let discord_out = crate::discord_bridge::Bridge::new(backend.clone());
+        let discord_list = crate::discord_playlist::Player::new(backend.clone());
         let account_server = get("account_server").unwrap_or_else(|| crate::account::default_server().to_owned());
         let app_icon = crate::appicon::load(backend.data_dir());
         let offline_playlist_scope = backend.playlist_cache_scope();
@@ -1166,6 +1191,10 @@ impl App {
             account_told: None,
             sent_to: None,
             taking_back: None,
+            discord_out,
+            discord_list,
+            discord_key: String::new(),
+            discord_heard: Default::default(),
             phone_enabled,
             phone_told: None,
             phone_generation: 0,
@@ -2171,6 +2200,7 @@ impl eframe::App for App {
         self.sync_account();
         self.sync_tempo();
         self.sync_discord(ctx);
+        self.sync_discord_song();
         self.sync_song_notification(ctx);
         self.sync_scrobbles();
         self.sync_server_queue(refocused, now);
@@ -2690,7 +2720,7 @@ impl eframe::App for App {
         storage.set_string("download_lyrics", crate::downloads::file_lyrics().key().to_owned());
         storage.set_string("download_format", crate::downloads::format().key().to_owned());
         storage.set_string("download_opus_only", b(crate::downloads::opus_only()));
-        storage.set_string("output_device", self.destination.key());
+        storage.set_string("output_device", self.destination.saved());
         storage.set_string("output_device_name", self.destination_name.clone());
         storage.set_string("language", self.language.clone().unwrap_or_default());
         storage.set_string("auto_update", b(self.auto_update));

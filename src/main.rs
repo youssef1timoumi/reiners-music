@@ -23,6 +23,9 @@ mod canvas;
 mod deeplink;
 mod destination;
 mod discord;
+mod discord_bridge;
+mod discord_playlist;
+mod discord_voice;
 #[cfg(target_os = "macos")]
 mod dock_icon;
 mod downloads;

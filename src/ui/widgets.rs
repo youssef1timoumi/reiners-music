@@ -1034,6 +1034,9 @@ pub fn card_menu_contents(ui: &mut Ui, c: &Card, liked: bool, pin: Option<bool>,
                 if menu_action(ui, Some(icon::LIST_MUSIC), crate::tr!("ui-add-queue")) {
                     acts.push(Action::QueueCollection(t.clone(), false));
                 }
+                if crate::discord_bridge::ENABLED && menu_action(ui, Some(icon::VOLUME_2), crate::tr!("discord-list-play")) {
+                    acts.push(Action::PlayOnDiscord(t.clone(), c.title.clone()));
+                }
             }
             if menu_action(ui, None, crate::tr!("settings-open")) {
                 acts.push(Action::Open(t.clone()));

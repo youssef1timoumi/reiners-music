@@ -955,6 +955,7 @@ fn outputs() -> Vec<Value> {
         let kind = match r.best() {
             Kind::AirPlay => "airplay",
             Kind::Chromecast => "chromecast",
+            Kind::Discord => "discord",
         };
         item(Destination::speaker(r), &r.name, kind)
     }));

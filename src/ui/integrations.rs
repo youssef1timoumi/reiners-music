@@ -7,6 +7,20 @@ use crate::backend;
 
 use super::{App, dev_var, notes, updatable};
 
+/// The song last heard on Discord, and how far it got.
+pub(super) struct Heard {
+    id: String,
+    seconds: Option<u32>,
+    at: f32,
+}
+
+impl Heard {
+    /// Whether it was left more than `slack` seconds before its end.
+    fn unfinished(&self, slack: f32) -> bool {
+        self.seconds.is_some_and(|s| self.at + slack < s as f32)
+    }
+}
+
 impl App {
     pub(super) fn set_discord_enabled(&mut self, enabled: bool) {
         self.discord_enabled = enabled;
@@ -76,6 +90,50 @@ impl App {
         if !same {
             d.set(want.clone());
             self.discord_sent = want;
+        }
+    }
+
+    /// The song playing, for Play on › Discord to post in the channel it plays in.
+    pub(super) fn sync_discord_song(&mut self) {
+        if self.destination.kind() == Some(crate::destination::Kind::Discord) {
+            // How far the song got, to say whether it was skipped once another plays. Its
+            // place goes to zero a moment before the next song is known.
+            let at = self.audio.status.position().as_secs_f32();
+            if let Some((id, seconds)) = self.playing_track().map(|t| (t.id.clone(), t.duration)) {
+                let slack = 5.0 + if self.crossfade { self.crossfade_secs as f32 } else { 0.0 };
+                let (heard, skipped) = &mut self.discord_heard;
+                match heard {
+                    Some(h) if h.id == id => {
+                        if at >= 1.0 {
+                            h.at = at;
+                        }
+                    }
+                    _ => {
+                        *skipped = heard.as_ref().is_some_and(|h| h.unfinished(slack));
+                        *heard = Some(Heard { id, seconds, at: 0.0 });
+                    }
+                }
+            }
+            use super::queue::{QueueList, Repeat};
+            // What's next is only told of a playlist or album put on, not of the songs
+            // the app picks after one.
+            let listed = matches!(self.queue_list, Some(QueueList::Album(_) | QueueList::Playlist(_) | QueueList::Offline(_))) && !self.queue.plays_elsewhere();
+            let after = match self.queue.index {
+                Some(i) if listed && self.queue.repeat != Repeat::One => self.queue.entries.get(i + 1..).unwrap_or_default(),
+                _ => &[],
+            };
+            let song = self.playing_track().map(|t| crate::discord_voice::Song {
+                id: t.id.clone(),
+                title: t.title.clone(),
+                artist: t.artist_line(),
+                album: t.album.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+                seconds: t.duration,
+                queue: after.iter().take(crate::discord_voice::QUEUE_SHOWN).map(|e| (e.track.title.clone(), e.track.artist_line())).collect(),
+                skipped: self.discord_heard.1,
+            });
+            crate::discord_voice::set_now(song);
+        } else if self.discord_heard.0.is_some() {
+            self.discord_heard = Default::default();
         }
     }
 
@@ -246,6 +304,15 @@ impl App {
         if let Some(e) = self.account.take_error() {
             self.toast(e);
         }
+        if crate::discord_bridge::ENABLED {
+            self.discord_list.follow();
+        }
+        if let Some(e) = self.discord_list.take_error() {
+            self.toast(e);
+        }
+        if let Some(e) = self.discord_out.take_error() {
+            self.toast(e);
+        }
         // Playing here again, once the pause from sending it has landed.
         if self.playing() && self.sent_to.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(3)) {
             self.sent_to = None;
@@ -265,6 +332,12 @@ impl App {
             None => serde_json::json!({ "playing": false }),
         };
         self.account.publish(now);
+    }
+
+    /// The music server: the one typed in Settings, or the one this build comes with.
+    pub(super) fn music_server(&self) -> String {
+        let typed = self.account_server.trim();
+        if typed.is_empty() { crate::account::default_server().to_owned() } else { typed.to_owned() }
     }
 
     /// The music goes on on another device of the account, from where it is here.

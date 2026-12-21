@@ -1372,6 +1372,9 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                             if widgets::menu_action(ui, Some(icon::LIST_MUSIC), crate::tr!("ui-add-queue")) {
                                 acts.push(Action::QueueCollection(target.clone(), false));
                             }
+                            if crate::discord_bridge::ENABLED && widgets::menu_action(ui, Some(icon::VOLUME_2), crate::tr!("discord-list-play")) {
+                                acts.push(Action::PlayOnDiscord(target.clone(), c.title.clone()));
+                            }
                         }
                         if super::actions::shareable(&target) && widgets::menu_action(ui, Some(icon::LINK), crate::tr!("ui-share")) {
                             acts.push(Action::Share(target.clone()));
@@ -3790,6 +3793,161 @@ fn settings_app_icon(app: &mut App, ui: &mut Ui) {
     });
 }
 
+/// Play on › Discord: the servers this key may use, each with its voice channels. Returns
+/// the one picked, to play there.
+fn discord_menu(app: &mut App, ui: &mut Ui, opened: bool) -> Option<crate::destination::Receiver> {
+    widgets::menu_divider(ui);
+    super::nowplaying::menu_caption(ui, tr!("discord-out-title"));
+    if let Some(list) = app.discord_list.playing() {
+        let w = ui.available_width() - 24.0;
+        let what = tr!("discord-list-playing", title = list.title.as_str());
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
+        widgets::text_at_elided(ui, pos2(r.left() + 12.0, r.top() + 2.0), &what, theme::semibold(14.0), theme::text(), w);
+        let song = list.song.unwrap_or_else(|| tr!("discord-list-loading").to_owned());
+        widgets::text_at_elided(ui, pos2(r.left() + 12.0, r.top() + 22.0), &song, theme::regular(12.0), theme::text_dim(), w);
+        let sent = if list.sent { tr!("discord-list-sent").to_owned() } else { tr!("discord-list-sending", have = list.have as i64, count = list.count as i64) };
+        widgets::text_at_elided(ui, pos2(r.left() + 12.0, r.top() + 39.0), &sent, theme::regular(12.0), theme::text_dim(), w);
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            if pill(ui, tr!("discord-list-next"), Some(theme::icon::SKIP_FORWARD), false).clicked() {
+                app.discord_list.next();
+            }
+            ui.add_space(4.0);
+            let (word, icon) = if list.paused { (tr!("ui-resume"), theme::icon::PLAY) } else { (tr!("ui-pause"), theme::icon::PAUSE) };
+            if pill(ui, word, Some(icon), false).clicked() {
+                app.discord_list.pause();
+            }
+            ui.add_space(4.0);
+            if pill(ui, tr!("discord-list-stop"), Some(theme::icon::X), false).clicked() {
+                app.discord_list.stop();
+            }
+        });
+        ui.add_space(6.0);
+    }
+    discord_channels(app, ui, opened, true)
+}
+
+/// The servers this key may use, each with its voice channels. `output`: they're where
+/// this app plays, so the one it plays in is marked. Returns the one picked.
+pub(super) fn discord_channels(app: &mut App, ui: &mut Ui, opened: bool, output: bool) -> Option<crate::destination::Receiver> {
+    let mut picked = None;
+    let server = app.music_server();
+    if opened {
+        app.discord_out.load_guilds(&server);
+    }
+    let note = |ui: &mut Ui, text: &str| {
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            ui.label(egui::RichText::new(text).font(theme::regular(12.0)).color(theme::text_dim()));
+        });
+    };
+    let state = app.audio.remote_state();
+    let all = crate::destination::voice_channels();
+    match app.discord_out.guilds() {
+        None => note(ui, tr!("discord-out-loading")),
+        Some(list) if list.is_empty() => note(ui, tr!("discord-out-no-servers")),
+        Some(list) => {
+            for guild in list {
+                // A key for one voice channel: that one, with no servers to open.
+                let open = if guild.only.is_some() {
+                    super::nowplaying::menu_caption(ui, &guild.name);
+                    let asked = egui::Id::unique(("discord-only", &guild.id));
+                    if opened || (app.discord_out.channels(&guild.id).is_none() && !ui.data(|d| d.get_temp(asked)).unwrap_or(false)) {
+                        app.discord_out.load_channels(&server, &guild);
+                        ui.data_mut(|d| d.insert_temp(asked, true));
+                    }
+                    true
+                } else {
+                    let (open, clicked) = server_row(ui, &guild);
+                    if open && (clicked || opened) {
+                        app.discord_out.load_channels(&server, &guild);
+                    }
+                    open
+                };
+                if !open {
+                    continue;
+                }
+                match app.discord_out.channels(&guild.id) {
+                    None => note(ui, tr!("discord-out-loading")),
+                    Some(channels) if channels.is_empty() => note(ui, tr!("discord-out-no-channels")),
+                    Some(channels) => {
+                        let mut under = None;
+                        for channel in &channels {
+                            let id = guild.speaker(channel).id;
+                            let Some(r) = all.iter().find(|r| r.id == id) else { continue };
+                            if channel.category != under && guild.only.is_none() {
+                                if let Some(category) = &channel.category {
+                                    super::nowplaying::menu_caption(ui, crate::discord_bridge::plain(category));
+                                }
+                                under = channel.category.clone();
+                            }
+                            let people = if channel.members > 0 { tr!("discord-out-people", count = channel.members as i64) } else { String::new() };
+                            if speaker_row(ui, r, crate::discord_bridge::plain(&channel.name), &people, output && app.destination.has(&r.id), &state).clicked() {
+                                picked = Some(r.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    picked
+}
+
+/// A Discord server in "Play on", which a click opens or closes: whether it's open, and
+/// whether it was just clicked.
+fn server_row(ui: &mut Ui, guild: &crate::discord_bridge::Guild) -> (bool, bool) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    let resp = widgets::named(resp, &guild.name).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let id = egui::Id::unique(("discord-guild", &guild.id));
+    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    if resp.clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(id, open));
+    }
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+    if h > 0.0 {
+        ui.painter().rect_filled(rect, theme::menu_item_radius(), theme::glass(0.08 * h));
+    }
+    let y = rect.center().y;
+    widgets::icon_at(ui, pos2(rect.left() + 20.0, y), theme::icon::USERS, 15.0, theme::text_dim());
+    let x = rect.left() + 38.0;
+    widgets::text_at_elided(ui, pos2(x, y - 9.0), &guild.name, theme::semibold(14.0), theme::text(), rect.right() - 36.0 - x);
+    let chevron = if open { theme::icon::CHEVRON_DOWN } else { theme::icon::CHEVRON_RIGHT };
+    widgets::icon_at(ui, pos2(rect.right() - 16.0, y), chevron, 15.0, theme::text_dim());
+    (open, resp.clicked())
+}
+
+/// The key from Reiner's AI for Play on › Discord. Never a bot token: those aren't taken.
+fn discord_out_rows(app: &mut App, ui: &mut Ui) {
+    let has = app.discord_out.has_key();
+    let desc = if has { tr!("discord-out-ready") } else { tr!("discord-out-desc") };
+    let typed = crate::discord_bridge::is_key(app.discord_key.trim());
+    let (mut save, mut remove) = (false, false);
+    setting_row(ui, tr!("discord-out-title"), Some(desc), |ui| {
+        if has {
+            remove = pill(ui, tr!("discord-out-remove"), None, false).clicked();
+        }
+        if !has || typed {
+            save = pill(ui, tr!("discord-out-use"), None, typed).clicked() && typed;
+        }
+    });
+    // Another key goes in over the one in use.
+    if filter_hit(&format!("{} {desc}", tr!("discord-out-title"))) {
+        let hint = if has { tr!("discord-out-key-change") } else { tr!("discord-out-key-hint") };
+        let resp = super::text_field(ui, tr!("discord-out-key"), &mut app.discord_key, false, hint);
+        save |= typed && resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        ui.add_space(12.0);
+    }
+    if save && app.discord_out.set_key(&app.discord_key) {
+        app.discord_key.clear();
+    }
+    if remove {
+        app.discord_list.stop();
+        app.discord_out.forget_key();
+    }
+}
+
 /// Signing in with Google to a Reiner's Music server, so the account's devices see each other.
 fn account_rows(app: &mut App, ui: &mut Ui) {
     let signed = app.account.signed_in();
@@ -3840,6 +3998,11 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
         divider(ui);
         account_rows(app, ui);
         divider(ui);
+        // Only in builds made for it: releases don't have it.
+        if crate::discord_bridge::ENABLED {
+            discord_out_rows(app, ui);
+            divider(ui);
+        }
         let busy = app.lastfm_busy.load(Ordering::Relaxed);
         let available = crate::lastfm::available();
         let desc = match &app.lastfm_user {
@@ -4579,6 +4742,19 @@ pub(super) fn play_on_menu(app: &mut App, opened: bool, popup: egui::Popup, widt
                     }
                 }
             }
+            if app.discord_out.has_key()
+                && let Some(r) = discord_menu(app, ui, opened)
+            {
+                pick = Some((Destination::speaker(&r), r.name.clone()));
+            }
+            if crate::discord_bridge::ENABLED && !app.discord_out.has_key() {
+                widgets::menu_divider(ui);
+                super::nowplaying::menu_caption(ui, tr!("discord-out-title"));
+                if option_row_marked(ui, tr!("discord-out-pick"), Some(theme::icon::VOLUME_2), false).clicked() {
+                    app.dialog = Some(super::Dialog::PlayOnDiscord { list: None, opened: true });
+                    ui.close();
+                }
+            }
             widgets::menu_divider(ui);
             super::nowplaying::menu_caption(ui, tr!("settings-on-your-network"));
             // Speakers need the network looked over, which Windows' firewall asks about:
@@ -4598,7 +4774,7 @@ pub(super) fn play_on_menu(app: &mut App, opened: bool, popup: egui::Popup, widt
             let found = destination::receivers();
             let state = app.audio.remote_state();
             for r in &found {
-                if speaker_row(ui, r, app.destination.has(&r.id), &state).clicked() {
+                if speaker_row(ui, r, &r.name, r.best().label(), app.destination.has(&r.id), &state).clicked() {
                     pick = Some((Destination::speaker(r), r.name.clone()));
                 }
             }
@@ -4639,30 +4815,31 @@ fn spinner(ui: &Ui, center: egui::Pos2, radius: f32, color: egui::Color32) {
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
 }
 
-/// A speaker on the network in "Play on": its kind's icon, its name and kind, and on the
+/// A speaker in "Play on": its kind's icon, `name`, `label` at the edge, and on the
 /// one picked a check, a spinner while it connects, or why it isn't playing under it.
-fn speaker_row(ui: &mut Ui, r: &crate::destination::Receiver, selected: bool, state: &crate::audio::RemoteState) -> egui::Response {
+fn speaker_row(ui: &mut Ui, r: &crate::destination::Receiver, name: &str, label: &str, selected: bool, state: &crate::audio::RemoteState) -> egui::Response {
     use crate::audio::RemoteState;
     let why = match state {
         RemoteState::Failed(why) if selected => Some(why.as_str()),
         _ => None,
     };
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if why.is_some() { 52.0 } else { 34.0 }), Sense::click());
-    let resp = widgets::named(resp, &r.name).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let resp = widgets::named(resp, name).on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
     if h > 0.0 || selected {
         ui.painter().rect_filled(rect, theme::menu_item_radius(), theme::glass(0.05 * selected as u8 as f32 + 0.08 * h));
     }
-    let kind = r.best();
     let y = rect.top() + 17.0;
     let x = rect.left() + 38.0;
-    widgets::icon_at(ui, pos2(rect.left() + 20.0, y), kind.icon(), 15.0, theme::text_dim());
-    let label = ui.painter().layout_no_wrap(kind.label().to_owned(), theme::regular(12.0), theme::text_faint());
+    // A voice channel's own, as Discord draws it; the player's button keeps the other, beside its volume button.
+    let icon = if r.best() == crate::destination::Kind::Discord { theme::icon::VOLUME_2 } else { r.best().icon() };
+    widgets::icon_at(ui, pos2(rect.left() + 20.0, y), icon, 15.0, theme::text_dim());
+    let label = ui.painter().layout_no_wrap(label.to_owned(), theme::regular(12.0), theme::text_faint());
     // At the edge, leaving room for the check only on the row that has it.
     let label_x = rect.right() - if selected { 36.0 } else { 12.0 } - label.size().x;
     ui.painter().galley(pos2(label_x, y - label.size().y / 2.0), label, theme::text_faint());
     let font = if selected { theme::semibold(14.0) } else { theme::regular(14.0) };
-    widgets::text_at_elided(ui, pos2(x, y - 9.0), &r.name, font, theme::text(), label_x - 10.0 - x);
+    widgets::text_at_elided(ui, pos2(x, y - 9.0), name, font, theme::text(), label_x - 10.0 - x);
     if selected {
         let mark = pos2(rect.right() - 16.0, y);
         if *state == RemoteState::Connecting {

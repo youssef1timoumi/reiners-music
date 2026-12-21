@@ -2397,6 +2397,7 @@ fn run(
                     let reason = match remote {
                         destination::Stream::AirPlay(_) => crate::tr!("airplay-lost"),
                         destination::Stream::Chromecast(_) => crate::tr!("cast-lost"),
+                        destination::Stream::Discord(_) => crate::tr!("discord-out-lost"),
                     };
                     output.remote_retry = false;
                     output.notice = Some(reason.to_owned());

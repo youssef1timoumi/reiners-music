@@ -142,9 +142,28 @@ impl App {
             }
             return;
         }
+        if let Some(Dialog::ConfirmDiscord { next }) = &self.dialog {
+            let next = next.clone();
+            let title = self.discord_list.playing().map(|p| p.title).unwrap_or_default();
+            let body = match &next {
+                super::DiscordNext::Output { .. } => crate::tr!("discord-list-overwrite-output", title = title.as_str()),
+                super::DiscordNext::List { title: new, .. } => crate::tr!("discord-list-overwrite-list", title = title.as_str(), new = new.as_str()),
+            };
+            match confirm(ctx, crate::tr!("discord-list-overwrite-title"), &body, crate::tr!("discord-list-overwrite"), crate::tr!("discord-list-overwrite")) {
+                Some(true) => {
+                    self.dialog = None;
+                    self.take_discord(next);
+                }
+                Some(false) => self.dialog = None,
+                None => {}
+            }
+            return;
+        }
         let Some(mut dialog) = self.dialog.take() else { return };
         let accent = self.accent_color();
         let mut done = false;
+        // A voice channel picked for a playlist.
+        let mut chosen = None;
         let heading = match &dialog {
             Dialog::PickPlaylist { .. } => crate::tr!("ui-add-playlist"),
             Dialog::NewPlaylist { .. } => crate::tr!("ui-new-playlist"),
@@ -153,6 +172,8 @@ impl App {
             Dialog::ConfirmDeleteUpload { .. } => crate::tr!("dialog-delete-upload"),
             Dialog::ConfirmClearCache => crate::tr!("settings-clear-cache"),
             Dialog::ConfirmAddDuplicates { .. } => crate::tr!("dialog-add-duplicates-title"),
+            Dialog::PlayOnDiscord { .. } => crate::tr!("discord-list-play"),
+            Dialog::ConfirmDiscord { .. } => crate::tr!("discord-list-overwrite-title"),
             Dialog::Collaborate { .. } => crate::tr!("ui-collaborate"),
             Dialog::SongInfo { .. } => crate::tr!("ui-song-info"),
             Dialog::Description { title, .. } => title.as_str(),
@@ -177,7 +198,8 @@ impl App {
                 Dialog::Collaborate { .. } => 5,
                 Dialog::SongInfo { .. } => 7,
                 Dialog::Description { .. } => 8,
-                Dialog::ConfirmDelete { .. } | Dialog::ConfirmDeleteUpload { .. } | Dialog::ConfirmClearCache => 6,
+                Dialog::ConfirmDelete { .. } | Dialog::ConfirmDeleteUpload { .. } | Dialog::ConfirmClearCache | Dialog::ConfirmDiscord { .. } => 6,
+                Dialog::PlayOnDiscord { .. } => if self.discord_out.has_key() { 9 } else { 10 },
             },
         ));
         // The same modal card as "Delete playlist?" and the update dialog.
@@ -189,6 +211,49 @@ impl App {
                 ui.label(egui::RichText::new(heading).font(theme::bold(22.0)).color(theme::text()));
                 ui.add_space(18.0);
                 match &mut dialog {
+                    Dialog::PlayOnDiscord { list, opened } => {
+                        let has = self.discord_out.has_key();
+                        let about = match list {
+                            _ if !has => crate::tr!("discord-key-how").to_owned(),
+                            Some((_, title)) => crate::tr!("discord-list-where", title = title.as_str()),
+                            None => crate::tr!("discord-out-where").to_owned(),
+                        };
+                        ui.add(egui::Label::new(egui::RichText::new(about).font(theme::regular(14.0)).color(theme::text_dim())).wrap());
+                        ui.add_space(12.0);
+                        let typed = crate::discord_bridge::is_key(self.discord_key.trim());
+                        let mut use_key = false;
+                        if has {
+                            let tall = (ctx.content_rect().height() - 300.0).clamp(120.0, 340.0);
+                            let just = std::mem::take(opened);
+                            let picked = egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall).auto_shrink([false, true]).show(ui, |ui| pages::discord_channels(self, ui, just, list.is_none())).inner;
+                            if let Some(r) = picked {
+                                chosen = match (list.as_ref(), r.discord()) {
+                                    (Some((target, title)), Some(speaker)) => Some(super::DiscordNext::List { target: Box::new(target.clone()), title: title.clone(), speaker }),
+                                    _ => Some(super::DiscordNext::Output { to: crate::destination::Destination::speaker(&r), name: r.name.clone() }),
+                                };
+                                done = true;
+                            }
+                        } else {
+                            let resp = super::text_field(ui, crate::tr!("discord-out-key"), &mut self.discord_key, false, crate::tr!("discord-out-key-hint"));
+                            if std::mem::take(opened) {
+                                resp.request_focus();
+                            }
+                            use_key = typed && resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        }
+                        ui.add_space(12.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if !has {
+                                use_key |= widgets::pill(ui, crate::tr!("discord-out-use"), None, typed).clicked() && typed;
+                                ui.add_space(8.0);
+                            }
+                            done |= widgets::pill(ui, crate::tr!("ui-cancel"), None, false).clicked();
+                        });
+                        // The channels come next, in the same window.
+                        if use_key && self.discord_out.set_key(&self.discord_key) {
+                            self.discord_key.clear();
+                            *opened = true;
+                        }
+                    }
                     Dialog::PickPlaylist { tracks, query, ticks } => {
                         if dialog_row(ui, None, Some(theme::icon::LIST_PLUS), crate::tr!("ui-new-playlist"), None) {
                             self.actions.push(Action::NewPlaylist(tracks.clone()));
@@ -327,7 +392,7 @@ impl App {
                     Dialog::Collaborate { info, busy, confirm_off, .. } => done = self.collaborate_dialog(ui, info, busy, confirm_off, accent),
                     Dialog::SongInfo { track, credits } => done = song_info_dialog(ui, track, credits),
                     Dialog::Description { text, .. } => done = description_dialog(ui, text),
-                    Dialog::ConfirmDelete { .. } | Dialog::ConfirmDeleteUpload { .. } | Dialog::ConfirmClearCache => unreachable!("drawn by confirm"),
+                    Dialog::ConfirmDelete { .. } | Dialog::ConfirmDeleteUpload { .. } | Dialog::ConfirmClearCache | Dialog::ConfirmDiscord { .. } => unreachable!("drawn by confirm"),
                 }
             });
         });
@@ -336,6 +401,11 @@ impl App {
             self.dialog = Some(dialog);
         } else if let Dialog::EditPlaylist { cover: Some(NewCover::Picked(uri, _)), .. } = &dialog {
             ctx.forget_image(uri);
+        }
+        match chosen {
+            Some(next) if self.discord_list.playing().is_some() => self.dialog = Some(Dialog::ConfirmDiscord { next }),
+            Some(next) => self.take_discord(next),
+            None => {}
         }
     }
 

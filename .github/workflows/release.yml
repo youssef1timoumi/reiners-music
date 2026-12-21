@@ -40,11 +40,13 @@ env:
   # Built into the app (all optional; repository variables, Settings › Secrets and
   # variables › Actions › Variables): your Discord application's id for the status card,
   # the server offered for signing in with Google,
-  # and the Jam and lyrics workers from server/ and lyrics-server/ on your Cloudflare.
+  # the Jam and lyrics workers from server/ and lyrics-server/ on your Cloudflare, and
+  # Play on › Discord, through the bot behind that server.
   REINERS_DISCORD_CLIENT_ID: ${{ vars.REINERS_DISCORD_CLIENT_ID }}
   REINERS_DEFAULT_SERVER: ${{ vars.REINERS_DEFAULT_SERVER }}
   REINERS_JAM_SERVER: ${{ vars.REINERS_JAM_SERVER }}
   REINERS_LYRICS_SERVER: ${{ vars.REINERS_LYRICS_SERVER }}
+  REINERS_DISCORD_OUT: 1
   # What goes into the downloads: the code, assets, build and packaging. Only changes
   # here make a nightly, or appear in its notes; the site, docs, Markdown, the worker in
   # server/, .github and the like don't change the app.
@@ -277,7 +279,7 @@ jobs:
           docker run --rm \
             -v "$PWD:/src" -w /src \
             -e YTM_VERSION \
-            -e YTM_LASTFM_API_KEY -e YTM_LASTFM_API_SECRET -e REINERS_DISCORD_CLIENT_ID -e REINERS_JAM_SERVER -e REINERS_LYRICS_SERVER \
+            -e YTM_LASTFM_API_KEY -e YTM_LASTFM_API_SECRET -e REINERS_DISCORD_CLIENT_ID -e REINERS_DEFAULT_SERVER -e REINERS_DISCORD_OUT -e REINERS_JAM_SERVER -e REINERS_LYRICS_SERVER \
             archlinux:latest bash linux/arch.sh "$VERSION"
 
       - uses: actions/upload-artifact@v5

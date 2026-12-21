@@ -1473,6 +1473,17 @@ impl Backend {
         })
     }
 
+    /// For `discord_playlist`: the name of `target`, and all its songs.
+    pub async fn songs_of(&self, target: &Target) -> anyhow::Result<(String, Vec<Track>)> {
+        self.tracks_of(target, self.is_logged_in()).await
+    }
+
+    /// For `discord_playlist`: a song's stream, apart from the one playing here. `ahead`
+    /// fetches only its start until it's read.
+    pub async fn open_song(&self, video_id: &str, ahead: bool) -> anyhow::Result<Arc<Shared>> {
+        self.open_stream(video_id, ahead).await
+    }
+
     async fn follow(&self, link: &Link, to: LinkUse, me: bool) -> anyhow::Result<Option<LinkTo>> {
         let api = &self.api;
         match link {
@@ -1679,10 +1690,11 @@ impl Backend {
                         None => Vec::new(),
                     };
                     let made = mix.as_ref().filter(|_| !tracks.is_empty());
-                    log::info!("radio for {from}{}: {} songs", made.map(|m| format!(" from {m}")).unwrap_or_default(), tracks.len());
+                    let made = made.map(|m| format!(" from {m}")).unwrap_or_default();
                     if tracks.is_empty() {
                         tracks = self.radio(from, None, me).await?;
                     }
+                    log::info!("radio for {from}{made}: {} songs", tracks.len());
                     Resp::Radio { seed, tracks, smart, ask }
                 }
                 Req::Link { link, to } => {

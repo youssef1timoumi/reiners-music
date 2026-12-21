@@ -380,10 +380,32 @@ impl App {
     }
 
     /// Where the music plays here: a sound card, or speakers on the network.
+    /// A voice channel with a playlist playing on Discord is asked about first.
     pub(super) fn set_destination(&mut self, to: crate::destination::Destination, name: String) {
+        if to.kind() == Some(crate::destination::Kind::Discord) && self.discord_list.playing().is_some() {
+            self.dialog = Some(super::Dialog::ConfirmDiscord { next: super::DiscordNext::Output { to, name } });
+            return;
+        }
         self.audio.send(AudioCmd::SetDestination(to.clone()));
         self.destination = to;
         self.destination_name = name;
+    }
+
+    /// `next` plays on Discord, in place of any playlist there.
+    pub(super) fn take_discord(&mut self, next: super::DiscordNext) {
+        use crate::destination::{Destination, Kind};
+        self.discord_list.stop();
+        match next {
+            super::DiscordNext::Output { to, name } => self.set_destination(to, name),
+            super::DiscordNext::List { target, title, speaker } => {
+                // The bot plays one thing: what plays here comes back to this computer.
+                if self.destination.kind() == Some(Kind::Discord) {
+                    self.set_destination(Destination::default(), String::new());
+                }
+                self.toast(crate::tr!("discord-list-starting", title = title.as_str(), channel = speaker.name.as_str()));
+                self.discord_list.play(*target, title, speaker, self.hide_explicit);
+            }
+        }
     }
 
     fn start_queue_at(&mut self, played: bool, at: Duration, start: Start) {
@@ -1037,7 +1059,7 @@ impl App {
         destination::set_allowed(self.local_network);
         if self.local_network {
             destination::discover();
-        } else if self.destination.is_remote() {
+        } else if self.destination.is_remote() && self.destination.kind() != Some(destination::Kind::Discord) {
             self.destination = Destination::default();
             self.destination_name.clear();
             self.audio.send(crate::audio::AudioCmd::SetDestination(Destination::default()));
