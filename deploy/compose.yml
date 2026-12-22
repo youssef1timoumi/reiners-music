@@ -10,6 +10,9 @@ services:
     # connects; it answers private and Tailscale addresses only, whatever it listens on.
     network_mode: host
     env_file: .env
+    # yt-dlp unpacks itself and runs from its temp folder, which /tmp (noexec) can't be.
+    environment:
+      TMPDIR: /data/tmp
     volumes:
       - data:/data
     read_only: true

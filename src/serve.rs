@@ -72,6 +72,10 @@ fn run(dir: PathBuf, keys: PathBuf) -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,reiners_music=info")).init();
     crate::proxy::init(&dir);
     crate::i18n::init(None);
+    // The temp folder asked for (deploy/compose.yml's, for yt-dlp) is made if it isn't there.
+    if let Some(tmp) = std::env::var_os("TMPDIR") {
+        let _ = std::fs::create_dir_all(tmp);
+    }
     let addr: SocketAddr = std::env::var("REINERS_LISTEN")
         .ok()
         .filter(|a| !a.trim().is_empty())
