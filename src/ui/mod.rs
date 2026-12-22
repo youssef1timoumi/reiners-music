@@ -896,6 +896,10 @@ pub struct App {
     /// for every song. Its room is saved, as a taste.
     reverb: u8,
     reverb_room: crate::audio::reverb::RoomSize,
+    /// The bass boost, 0 (off) to 100: not saved, like the reverb.
+    bass: u8,
+    /// The listener's own mix of speed, reverb and bass, saved from the speed card.
+    my_vibe: Option<playback::Vibe>,
     /// The next song starts because this one is ending: crossfade into it.
     handoff: bool,
     /// The sleep timer, when it's set (not saved).
@@ -1464,6 +1468,8 @@ impl App {
             keep_pitch: get("keep_pitch").is_none_or(|v| v == "1"),
             transpose: 0,
             reverb: 0,
+            bass: 0,
+            my_vibe: get("my_vibe").and_then(|v| playback::Vibe::from_key(&v)),
             reverb_room: get("reverb_room").map(|v| crate::audio::reverb::RoomSize::from_key(&v)).unwrap_or_default(),
             segments: None,
             segment_skipped: f64::NEG_INFINITY,
@@ -2813,6 +2819,7 @@ impl eframe::App for App {
         storage.set_string("tempo", b(self.tempo_on));
         storage.set_string("keep_pitch", b(self.keep_pitch));
         storage.set_string("reverb_room", self.reverb_room.key().to_owned());
+        storage.set_string("my_vibe", self.my_vibe.map(|v| v.key()).unwrap_or_default());
         storage.set_string("show_roman", b(self.show_roman));
         storage.set_string("show_trans", b(self.show_trans));
         storage.set_string("quick_lyric_scroll", b(self.quick_lyric_scroll));

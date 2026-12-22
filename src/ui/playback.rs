@@ -871,11 +871,27 @@ impl App {
         self.audio.set_keep_pitch(self.keep_pitch);
         self.audio.set_pitch(if normal { 0 } else { self.transpose });
         self.audio.set_reverb(if normal { 0 } else { self.reverb }, self.reverb_room);
+        self.audio.set_bass(if normal { 0 } else { self.bass });
     }
 
-    /// Speed, transpose or reverb moved off normal.
+    /// Speed, transpose, reverb or bass moved off normal.
     pub(super) fn tempo_changed(&self) -> bool {
-        (self.speed - 1.0).abs() > 0.001 || self.transpose != 0 || self.reverb > 0
+        (self.speed - 1.0).abs() > 0.001 || self.transpose != 0 || self.reverb > 0 || self.bass > 0
+    }
+
+    /// What's set now, as a vibe.
+    pub(super) fn vibe(&self) -> Vibe {
+        Vibe { speed: self.speed, keep_pitch: self.keep_pitch, reverb: self.reverb, room: self.reverb_room, bass: self.bass }
+    }
+
+    /// Sets it all at once; the transpose goes back to none.
+    pub(super) fn set_vibe(&mut self, v: Vibe) {
+        (self.speed, self.keep_pitch, self.reverb, self.reverb_room, self.bass, self.transpose) = (v.speed, v.keep_pitch, v.reverb, v.room, v.bass, 0);
+    }
+
+    /// Back to the song as it is.
+    pub(super) fn tempo_normal(&mut self) {
+        (self.speed, self.transpose, self.reverb, self.bass) = (1.0, 0, 0, 0);
     }
 
     pub(crate) fn set_crossfade(&mut self) {
@@ -1298,8 +1314,67 @@ fn shifted(at: Duration, ms: i64) -> Duration {
     Duration::from_millis((at.as_millis() as i64).saturating_add(ms).max(0) as u64)
 }
 
+/// Speed, reverb and bass together: a sound the speed card offers in one click.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Vibe {
+    pub speed: f32,
+    /// Off: slower is deeper, as a record.
+    pub keep_pitch: bool,
+    pub reverb: u8,
+    pub room: crate::audio::reverb::RoomSize,
+    pub bass: u8,
+}
+
+impl Vibe {
+    pub const SLOWED: Self = Self { speed: 0.85, keep_pitch: false, reverb: 55, room: crate::audio::reverb::RoomSize::Hall, bass: 30 };
+    pub const DAYCORE: Self = Self { speed: 0.75, keep_pitch: false, reverb: 65, room: crate::audio::reverb::RoomSize::BigHall, bass: 20 };
+    pub const NIGHTCORE: Self = Self { speed: 1.25, keep_pitch: false, reverb: 0, room: crate::audio::reverb::RoomSize::Room, bass: 10 };
+    pub const SPED_UP: Self = Self { speed: 1.15, keep_pitch: true, reverb: 10, room: crate::audio::reverb::RoomSize::Room, bass: 15 };
+
+    /// The ones built in, with their names.
+    pub fn built_in() -> [(&'static str, Self); 4] {
+        [
+            (crate::tr!("vibe-slowed"), Self::SLOWED),
+            (crate::tr!("vibe-daycore"), Self::DAYCORE),
+            (crate::tr!("vibe-nightcore"), Self::NIGHTCORE),
+            (crate::tr!("vibe-sped-up"), Self::SPED_UP),
+        ]
+    }
+
+    /// The same sound: a slider a hair off still counts.
+    pub fn same(&self, o: &Self) -> bool {
+        (self.speed - o.speed).abs() < 0.004 && self.keep_pitch == o.keep_pitch && self.reverb == o.reverb && (self.reverb == 0 || self.room == o.room) && self.bass == o.bass
+    }
+
+    /// As saved: "0.85,0,45,hall,30".
+    pub fn key(&self) -> String {
+        format!("{:.3},{},{},{},{}", self.speed, u8::from(self.keep_pitch), self.reverb, self.room.key(), self.bass)
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        let mut it = key.split(',');
+        let speed = it.next()?.parse::<f32>().ok()?.clamp(crate::audio::tempo::MIN_SPEED, crate::audio::tempo::MAX_SPEED);
+        let keep_pitch = it.next()? == "1";
+        let reverb = it.next()?.parse::<u8>().ok()?.min(100);
+        let room = crate::audio::reverb::RoomSize::from_key(it.next()?);
+        let bass = it.next()?.parse::<u8>().ok()?.min(100);
+        Some(Self { speed, keep_pitch, reverb, room, bass })
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::Vibe;
+
+    #[test]
+    fn a_vibe_is_saved_and_read_back() {
+        for v in [Vibe::SLOWED, Vibe::DAYCORE, Vibe::NIGHTCORE, Vibe::SPED_UP] {
+            assert_eq!(Vibe::from_key(&v.key()), Some(v));
+        }
+        assert_eq!(Vibe::from_key("nonsense"), None);
+        assert_eq!(Vibe::from_key("9,0,200,hall,7").map(|v| (v.speed, v.reverb)), Some((2.0, 100)));
+    }
+
     use super::{as_song_version, has_song_version, has_stand_in, shows_video_switch, video_on};
 
     /// "Songs only", as Now playing works it out: songs, not videos, with no liked video

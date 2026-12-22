@@ -1,12 +1,20 @@
-//! Reverb on everything the app plays, after the equalizer: Freeverb (Jezar's, public
-//! domain), eight damped combs per side into four all-passes, the right side's a little
-//! longer than the left's so the two sides differ.
+//! Reverb and bass on everything the app plays, after the equalizer.
 //!
-//! The UI sets `ReverbParams` (one atomic); `Reverb` runs on the device's thread over each
+//! The room is Dattorro's plate (J. Dattorro, "Effect Design, Part 1", 1997, the figure
+//! studio plates follow): a short pre-delay, four diffusers that smear the song into a
+//! wash, then a loop of two halves that feed each other, each with a delay whose length
+//! drifts slowly (so the tail shimmers instead of ringing metallic), a damping low-pass
+//! and a decay. The two sides are read from different places in the loop, so the room
+//! is wide. What it adds loses its lows first: a reverb's lows are mud.
+//!
+//! The bass is a low shelf under 100 Hz, up to +10 dB, on the song itself.
+//!
+//! The UI sets `ReverbParams` (atomics); `Reverb` runs on the device's thread over each
 //! frame. After the mixer, both songs of a crossfade are in the same room, and a seek or
-//! a new song lets the last one ring out, as a room would. Turning it up or down glides
-//! over `RAMP_MS`. At 0% it costs nothing: once its mix is down, frames pass as they are
-//! and its delay lines are let go. Only the front pair of a surround device gets it.
+//! a new song lets the last one ring out, as a room would. Turning either up or down
+//! glides. Both off, it costs nothing: once its mix is down, frames pass as they are and
+//! its delay lines are let go. Only the front pair of a surround device gets the room;
+//! every channel gets the bass.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -44,117 +52,293 @@ impl RoomSize {
         Self::ALL.into_iter().find(|r| r.key() == key).unwrap_or_default()
     }
 
-    /// The combs' feedback (how long it rings) and damping (how soon the highs die out:
-    /// sooner in a small room).
-    fn feedback_damp(self) -> (f32, f32) {
+    /// The tank's decay (how long it rings), its damping (how soon the highs die out:
+    /// sooner in a small room) and the pre-delay, in ms, before the room answers.
+    fn shape(self) -> (f32, f32, f32) {
         match self {
-            Self::Room => (0.80, 0.35),
-            Self::Hall => (0.88, 0.25),
-            Self::BigHall => (0.93, 0.2),
+            Self::Room => (0.55, 0.45, 8.0),
+            Self::Hall => (0.74, 0.32, 22.0),
+            Self::BigHall => (0.86, 0.26, 38.0),
         }
     }
 }
 
-/// What the UI wants, read by the device's thread: the amount, 0 to 100, and the room.
-/// The default is off.
+/// What the UI wants, read by the device's thread: the amount, 0 to 100, and the room;
+/// and the bass boost, 0 to 100. The default is off.
 #[derive(Default)]
-pub struct ReverbParams(AtomicU32);
+pub struct ReverbParams {
+    room: AtomicU32,
+    bass: AtomicU32,
+}
 
 impl ReverbParams {
     pub fn set(&self, amount: u8, room: RoomSize) {
-        self.0.store(amount.min(100) as u32 | (room as u32) << 8, Ordering::Relaxed);
+        self.room.store(amount.min(100) as u32 | (room as u32) << 8, Ordering::Relaxed);
+    }
+
+    pub fn set_bass(&self, amount: u8) {
+        self.bass.store(amount.min(100) as u32, Ordering::Relaxed);
     }
 }
 
-/// The combs' and all-passes' lengths at 44.1 kHz, in samples: Freeverb's, which share
-/// no factors, so their echoes don't pile up on the same moments.
-const COMBS: [usize; 8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
-const ALLPASSES: [usize; 4] = [556, 441, 341, 225];
-/// How much longer the right side's are.
-const SPREAD: usize = 23;
-/// What goes into the combs: eight of them add up, each ringing, so it's small.
-const INPUT_GAIN: f32 = 0.015;
+/// The plate's lengths at the rate Dattorro gave them for, 29 761 Hz, in samples.
+const PLATE_RATE: f64 = 29_761.0;
+const DIFFUSERS: [(usize, f32); 4] = [(142, 0.75), (107, 0.75), (379, 0.625), (277, 0.625)];
+/// Each half: its drifting diffuser, delay, second diffuser and delay.
+const HALVES: [[usize; 4]; 2] = [[672, 4453, 1800, 3720], [908, 4217, 2656, 3163]];
+/// How far the drifting diffusers swing, and how fast (Hz; the two halves differ).
+const DRIFT: f32 = 12.0;
+const DRIFT_HZ: [f32; 2] = [0.53, 0.71];
+/// Where each side is read from, Dattorro's: (half, stage, at, sign). Stage 1 and 3
+/// are delays, 2 the second diffuser.
+const TAPS: [[(usize, usize, usize, f32); 7]; 2] = [
+    [(1, 1, 266, 1.0), (1, 1, 2974, 1.0), (1, 2, 1913, -1.0), (1, 3, 1996, 1.0), (0, 1, 1990, -1.0), (0, 2, 187, -1.0), (0, 3, 1066, -1.0)],
+    [(0, 1, 353, 1.0), (0, 1, 3627, 1.0), (0, 2, 1228, -1.0), (0, 3, 2673, 1.0), (1, 1, 2111, -1.0), (1, 2, 335, -1.0), (1, 3, 121, -1.0)],
+];
+/// The input's highs are let through up to about here: a plate is bright but not harsh.
+const BANDWIDTH: f32 = 0.72;
+/// What the wet sound loses below, in Hz.
+const WET_LOW_CUT: f32 = 180.0;
 /// Keeps a dying tail out of denormals, which are slow: far below hearing.
 const NOT_DENORMAL: f32 = 1e-20;
 /// The reverb's level at 100%, and how far the song itself comes down there. The
 /// limiter catches what they add up to past full scale.
 const MAX_WET: f32 = 0.6;
-const DRY_DIP: f32 = 0.25;
+const DRY_DIP: f32 = 0.3;
+const WET_GAIN: f32 = 0.9;
 /// How long turning it up or down takes: long enough to let a tail go without a click.
 const RAMP_MS: f32 = 50.0;
+/// The bass boost at 100%, in dB, and its shelf.
+const MAX_BASS_DB: f32 = 10.0;
+const BASS_HZ: f32 = 100.0;
+/// How often (frames) the shelf follows a change, and by how much each time (dB).
+const BASS_EVERY: u32 = 32;
+const BASS_STEP_DB: f32 = 0.15;
 
-/// A delay whose output goes back in through a low-pass: one of the room's echoes,
-/// losing its highs each time round.
-struct Comb {
-    line: Vec<f32>,
-    at: usize,
-    store: f32,
-}
-
-impl Comb {
-    fn new(len: usize) -> Self {
-        Self { line: vec![0.0; len], at: 0, store: 0.0 }
-    }
-
-    fn run(&mut self, input: f32, feedback: f32, damp: f32) -> f32 {
-        let out = self.line[self.at];
-        self.store = out + (self.store - out) * damp;
-        self.line[self.at] = input + self.store * feedback;
-        self.at = if self.at + 1 == self.line.len() { 0 } else { self.at + 1 };
-        out
-    }
-}
-
-/// Smears the combs' echoes into a wash without coloring them.
-struct Allpass {
-    line: Vec<f32>,
+/// A delay line: what went in `n` samples ago comes out.
+struct Line {
+    buf: Vec<f32>,
     at: usize,
 }
 
-impl Allpass {
+impl Line {
     fn new(len: usize) -> Self {
-        Self { line: vec![0.0; len], at: 0 }
+        Self { buf: vec![0.0; len.max(1) + 1], at: 0 }
     }
 
-    fn run(&mut self, input: f32) -> f32 {
-        let delayed = self.line[self.at];
-        self.line[self.at] = input + delayed * 0.5;
-        self.at = if self.at + 1 == self.line.len() { 0 } else { self.at + 1 };
-        delayed - input
+    fn push(&mut self, v: f32) {
+        self.at = if self.at == 0 { self.buf.len() - 1 } else { self.at - 1 };
+        self.buf[self.at] = v;
+    }
+
+    /// `n` samples back, 0 being the last pushed.
+    fn get(&self, n: usize) -> f32 {
+        let n = n.min(self.buf.len() - 1);
+        self.buf[(self.at + n) % self.buf.len()]
+    }
+
+    /// Between samples, for a length that drifts.
+    fn get_frac(&self, n: f32) -> f32 {
+        let i = n.floor();
+        let f = n - i;
+        let i = i as usize;
+        self.get(i) * (1.0 - f) + self.get(i + 1) * f
+    }
+
+    /// The oldest sample: a delay as long as the line.
+    fn last(&self) -> f32 {
+        self.get(self.buf.len() - 2)
     }
 }
 
-struct Side {
-    combs: [Comb; 8],
-    allpasses: [Allpass; 4],
+/// Smears what goes through without coloring it: Schroeder's all-pass.
+struct Diffuser {
+    line: Line,
+    len: f32,
+    g: f32,
 }
 
-impl Side {
-    /// `scale` is the rate over 44.1 kHz.
-    fn new(scale: f64, spread: usize) -> Self {
-        let len = |n: usize| (((n + spread) as f64 * scale).round() as usize).max(1);
-        Self { combs: COMBS.map(|n| Comb::new(len(n))), allpasses: ALLPASSES.map(|n| Allpass::new(len(n))) }
+impl Diffuser {
+    fn new(len: usize, g: f32) -> Self {
+        // Room for the drift at any rate up to 192 kHz.
+        Self { line: Line::new(len + 200), len: len as f32, g }
     }
 
-    fn run(&mut self, input: f32, feedback: f32, damp: f32) -> f32 {
-        let wet = self.combs.iter_mut().map(|c| c.run(input, feedback, damp)).sum();
-        self.allpasses.iter_mut().fold(wet, |s, a| a.run(s))
+    /// `swing`: how much longer it is now, in samples.
+    fn run(&mut self, x: f32, swing: f32) -> f32 {
+        let d = self.line.get_frac((self.len + swing - 1.0).max(0.0));
+        let w = x - self.g * d;
+        self.line.push(w);
+        d + self.g * w
     }
+}
+
+struct Half {
+    drift: Diffuser,
+    first: Line,
+    first_len: usize,
+    second: Diffuser,
+    last: Line,
+    damped: f32,
+    phase: f32,
+    phase_step: f32,
 }
 
 pub struct Reverb {
     params: Arc<ReverbParams>,
     bits: u32,
+    rate: f32,
     scale: f64,
     /// How far the mix glides per frame.
     step: f32,
     /// The mix it's gliding to, 0 to `MAX_WET`, and where it is.
     want: f32,
     mix: f32,
-    feedback: f32,
-    damp: f32,
-    /// Both sides' delay lines, only while it's on.
-    sides: Option<Box<[Side; 2]>>,
+    decay: f32,
+    damping: f32,
+    pre_ms: f32,
+    /// The plate's lines, only while it's on.
+    plate: Option<Box<Plate>>,
+    bass: Bass,
+}
+
+struct Plate {
+    pre: Line,
+    pre_len: usize,
+    band: f32,
+    diffusers: [Diffuser; 4],
+    halves: [Half; 2],
+    /// The wet sides' low cut: the last input and output of each.
+    cut: [(f32, f32); 2],
+    cut_a: f32,
+}
+
+impl Plate {
+    fn new(scale: f64, rate: f32, pre_ms: f32) -> Self {
+        let len = |n: usize| ((n as f64 * scale).round() as usize).max(1);
+        let half = |i: usize| {
+            let [a, b, c, d] = HALVES[i];
+            Half {
+                drift: Diffuser::new(len(a), -0.7),
+                first: Line::new(len(b)),
+                first_len: len(b),
+                second: Diffuser::new(len(c), 0.5),
+                last: Line::new(len(d)),
+                damped: 0.0,
+                phase: i as f32 * 0.25,
+                phase_step: DRIFT_HZ[i] / rate,
+            }
+        };
+        let pre_len = ((pre_ms / 1000.0 * rate) as usize).max(1);
+        Self {
+            pre: Line::new(pre_len),
+            pre_len,
+            band: 0.0,
+            diffusers: DIFFUSERS.map(|(n, g)| Diffuser::new(len(n), g)),
+            halves: [half(0), half(1)],
+            cut: [(0.0, 0.0); 2],
+            cut_a: (-std::f32::consts::TAU * WET_LOW_CUT / rate).exp(),
+        }
+    }
+
+    fn run(&mut self, input: f32, decay: f32, damping: f32, scale: f32) -> [f32; 2] {
+        self.pre.push(input);
+        let x = self.pre.get(self.pre_len - 1);
+        self.band += BANDWIDTH * (x - self.band);
+        let mut x = self.band;
+        for d in &mut self.diffusers {
+            x = d.run(x, 0.0);
+        }
+        // Each half takes the song and what the other half sent round last time.
+        let back = [self.halves[1].last.last() * decay, self.halves[0].last.last() * decay];
+        for (h, from) in self.halves.iter_mut().zip(back) {
+            h.phase = (h.phase + h.phase_step) % 1.0;
+            let swing = DRIFT * scale * (1.0 + (h.phase * std::f32::consts::TAU).sin());
+            let a = h.drift.run(x + from, swing);
+            h.first.push(a);
+            let delayed = h.first.get(h.first_len - 1);
+            h.damped += (1.0 - damping) * (delayed - h.damped);
+            let b = h.second.run(h.damped * decay, 0.0);
+            h.last.push(b);
+        }
+        let tap = |half: usize, stage: usize, at: usize| {
+            let at = ((at as f32) * scale) as usize;
+            let h = &self.halves[half];
+            match stage {
+                1 => h.first.get(at),
+                2 => h.second.line.get(at),
+                _ => h.last.get(at),
+            }
+        };
+        let mut out = [0.0f32; 2];
+        for (side, taps) in TAPS.iter().enumerate() {
+            out[side] = taps.iter().map(|&(h, s, at, sign)| sign * tap(h, s, at)).sum::<f32>() * 0.6;
+        }
+        // A reverb's lows are mud: they go.
+        for (o, (last_in, last_out)) in out.iter_mut().zip(self.cut.iter_mut()) {
+            let y = self.cut_a * (*last_out + *o - *last_in);
+            *last_in = *o;
+            *last_out = y;
+            *o = y;
+        }
+        out
+    }
+}
+
+/// The bass boost: a low shelf (RBJ's), one per channel, gliding to what's asked.
+struct Bass {
+    rate: f32,
+    want_db: f32,
+    db: f32,
+    count: u32,
+    coef: [f32; 5],
+    /// Each channel's last two inputs and outputs.
+    state: Vec<[f32; 4]>,
+}
+
+impl Bass {
+    fn new(rate: f32) -> Self {
+        Self { rate, want_db: 0.0, db: 0.0, count: 0, coef: [1.0, 0.0, 0.0, 0.0, 0.0], state: Vec::new() }
+    }
+
+    fn shelf(&mut self) {
+        let a = 10f32.powf(self.db / 40.0);
+        let w = std::f32::consts::TAU * BASS_HZ / self.rate;
+        let (sin, cos) = w.sin_cos();
+        let alpha = sin / 2.0 * std::f32::consts::SQRT_2;
+        let sq = 2.0 * a.sqrt() * alpha;
+        let b0 = a * ((a + 1.0) - (a - 1.0) * cos + sq);
+        let b1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cos);
+        let b2 = a * ((a + 1.0) - (a - 1.0) * cos - sq);
+        let a0 = (a + 1.0) + (a - 1.0) * cos + sq;
+        let a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cos);
+        let a2 = (a + 1.0) + (a - 1.0) * cos - sq;
+        self.coef = [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0];
+    }
+
+    /// False while it's off: the frame is as it came.
+    fn process(&mut self, frame: &mut [f32]) -> bool {
+        if self.db == 0.0 && self.want_db == 0.0 {
+            self.state.clear();
+            return false;
+        }
+        if self.count == 0 && self.db != self.want_db {
+            self.db = if self.db < self.want_db { (self.db + BASS_STEP_DB).min(self.want_db) } else { (self.db - BASS_STEP_DB).max(self.want_db) };
+            self.shelf();
+        }
+        self.count = (self.count + 1) % BASS_EVERY;
+        if self.state.len() != frame.len() {
+            self.state = vec![[0.0; 4]; frame.len()];
+        }
+        let [b0, b1, b2, a1, a2] = self.coef;
+        for (s, st) in frame.iter_mut().zip(self.state.iter_mut()) {
+            let [x1, x2, y1, y2] = *st;
+            let y = b0 * *s + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2 + NOT_DENORMAL;
+            *st = [*s, x1, y, y1];
+            *s = y;
+        }
+        true
+    }
 }
 
 impl Reverb {
@@ -163,17 +347,25 @@ impl Reverb {
         let mut r = Self {
             params,
             bits: u32::MAX,
-            scale: rate as f64 / 44_100.0,
+            rate: rate as f32,
+            scale: rate as f64 / PLATE_RATE,
             step: MAX_WET / (rate as f32 * RAMP_MS / 1000.0).max(1.0),
             want: 0.0,
             mix: 0.0,
-            feedback: 0.0,
-            damp: 0.0,
-            sides: None,
+            decay: 0.0,
+            damping: 0.0,
+            pre_ms: 0.0,
+            plate: None,
+            bass: Bass::new(rate as f32),
         };
-        r.read(r.params.0.load(Ordering::Relaxed));
+        r.read(r.params.room.load(Ordering::Relaxed));
         // A device opened mid-song starts at the setting, not gliding to it.
         r.mix = r.want;
+        r.bass.want_db = r.params.bass.load(Ordering::Relaxed).min(100) as f32 / 100.0 * MAX_BASS_DB;
+        r.bass.db = r.bass.want_db;
+        if r.bass.db != 0.0 {
+            r.bass.shelf();
+        }
         r
     }
 
@@ -181,37 +373,46 @@ impl Reverb {
         self.bits = bits;
         self.want = (bits & 0xff).min(100) as f32 / 100.0 * MAX_WET;
         let room = RoomSize::ALL.get((bits >> 8 & 0xff) as usize).copied().unwrap_or_default();
-        (self.feedback, self.damp) = room.feedback_damp();
+        let pre = self.pre_ms;
+        (self.decay, self.damping, self.pre_ms) = room.shape();
+        // Another pre-delay: the plate starts over, as it does once it's quiet anyway.
+        if pre != self.pre_ms && self.mix == 0.0 {
+            self.plate = None;
+        }
     }
 
-    /// Adds the room to a frame. False when it's off and done: the frame is as it came.
+    /// Adds the room and the bass to a frame. False when both are off and done: the
+    /// frame is as it came.
     pub fn process(&mut self, frame: &mut [f32]) -> bool {
-        let bits = self.params.0.load(Ordering::Relaxed);
+        let bits = self.params.room.load(Ordering::Relaxed);
         if bits != self.bits {
             self.read(bits);
         }
+        self.bass.want_db = self.params.bass.load(Ordering::Relaxed).min(100) as f32 / 100.0 * MAX_BASS_DB;
+        let bassed = self.bass.process(frame);
         if self.mix != self.want {
             self.mix = if self.mix < self.want { (self.mix + self.step).min(self.want) } else { (self.mix - self.step).max(self.want) };
         }
         if self.mix == 0.0 {
-            self.sides = None;
-            return false;
+            self.plate = None;
+            return bassed;
         }
         let (l, r) = match *frame {
             [m] => (m, m),
             [l, r, ..] => (l, r),
-            [] => return false,
+            [] => return bassed,
         };
-        let input = (l + r) * INPUT_GAIN + NOT_DENORMAL;
-        let (scale, feedback, damp) = (self.scale, self.feedback, self.damp);
-        let sides = self.sides.get_or_insert_with(|| Box::new([Side::new(scale, 0), Side::new(scale, SPREAD)]));
-        let wet = [sides[0].run(input, feedback, damp), sides[1].run(input, feedback, damp)];
+        let input = (l + r) * 0.5 + NOT_DENORMAL;
+        let (scale, rate, pre_ms, decay, damping) = (self.scale, self.rate, self.pre_ms, self.decay, self.damping);
+        let plate = self.plate.get_or_insert_with(|| Box::new(Plate::new(scale, rate, pre_ms)));
+        let wet = plate.run(input, decay, damping, scale as f32);
         let dry = 1.0 - DRY_DIP * self.mix / MAX_WET;
+        let wet_mix = self.mix * WET_GAIN;
         match frame {
-            [m] => *m = *m * dry + self.mix * (wet[0] + wet[1]) * 0.5,
+            [m] => *m = *m * dry + wet_mix * (wet[0] + wet[1]) * 0.5,
             [l, r, ..] => {
-                *l = *l * dry + self.mix * wet[0];
-                *r = *r * dry + self.mix * wet[1];
+                *l = *l * dry + wet_mix * wet[0];
+                *r = *r * dry + wet_mix * wet[1];
             }
             [] => {}
         }
@@ -235,7 +436,7 @@ mod tests {
         let mut frame = [0.3, -0.7];
         assert!(!r.process(&mut frame));
         assert_eq!(frame, [0.3, -0.7]);
-        assert!(r.sides.is_none());
+        assert!(r.plate.is_none());
     }
 
     /// A click rings on after it, longer in a bigger room.
@@ -274,7 +475,7 @@ mod tests {
         }
         // Half the way at 50%: 25 ms at 48 kHz.
         assert!((1_150..=1_250).contains(&frames), "{frames}");
-        assert!(r.sides.is_none());
+        assert!(r.plate.is_none());
         let mut frame = [0.25, 0.5];
         assert!(!r.process(&mut frame));
         assert_eq!(frame, [0.25, 0.5]);
@@ -296,5 +497,70 @@ mod tests {
             assert_eq!(RoomSize::from_key(room.key()), room);
         }
         assert_eq!(RoomSize::from_key("cathedral"), RoomSize::Room);
+    }
+
+    /// Silence in, silence out, at any room: the plate neither hums nor blows up, and a
+    /// long loud song stays within bounds.
+    #[test]
+    fn it_stays_bounded() {
+        for room in RoomSize::ALL {
+            let (_, mut r) = reverb(100, room);
+            let mut most = 0.0f32;
+            for n in 0..720_000 {
+                let s = if n < 240_000 { ((n as f32) * 0.05).sin() * 0.9 } else { 0.0 };
+                let mut frame = [s, s];
+                r.process(&mut frame);
+                most = most.max(frame[0].abs()).max(frame[1].abs());
+                assert!(frame[0].is_finite() && frame[1].is_finite());
+            }
+            assert!(most < 4.0, "{room:?}: {most}");
+            // Ten seconds after the song: the room has died away.
+            let mut frame = [0.0, 0.0];
+            r.process(&mut frame);
+            assert!(frame[0].abs() < 1e-3, "{room:?}: {frame:?}");
+        }
+    }
+
+    /// The two sides differ: it's wide.
+    #[test]
+    fn the_sides_differ() {
+        let (_, mut r) = reverb(100, RoomSize::Hall);
+        let mut apart = 0.0;
+        for n in 0..48_000 {
+            let mut frame = [if n % 4_800 == 0 { 1.0 } else { 0.0 }; 2];
+            r.process(&mut frame);
+            apart += (frame[0] - frame[1]).abs();
+        }
+        assert!(apart > 1.0, "{apart}");
+    }
+
+    /// The bass boost raises a low tone and leaves a high one nearly alone; off, the
+    /// frames pass as they are.
+    #[test]
+    fn bass_boost_lifts_the_lows_only() {
+        let level = |bass: u8, hz: f32| {
+            let params = Arc::new(ReverbParams::default());
+            params.set_bass(bass);
+            let mut r = Reverb::new(params, 48_000);
+            let mut peak = 0.0f32;
+            for n in 0..48_000 {
+                let s = (n as f32 * std::f32::consts::TAU * hz / 48_000.0).sin() * 0.25;
+                let mut frame = [s, s];
+                r.process(&mut frame);
+                if n > 24_000 {
+                    peak = peak.max(frame[0].abs());
+                }
+            }
+            peak
+        };
+        let (low, low_boosted) = (level(0, 50.0), level(100, 50.0));
+        let (high, high_boosted) = (level(0, 5_000.0), level(100, 5_000.0));
+        assert!(low_boosted > low * 2.5, "{low} {low_boosted}");
+        assert!((high_boosted / high - 1.0).abs() < 0.05, "{high} {high_boosted}");
+        let params = Arc::new(ReverbParams::default());
+        let mut r = Reverb::new(params, 48_000);
+        let mut frame = [0.3, -0.2];
+        assert!(!r.process(&mut frame));
+        assert_eq!(frame, [0.3, -0.2]);
     }
 }

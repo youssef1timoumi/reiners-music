@@ -757,6 +757,11 @@ impl AudioHandle {
         self.status.reverb.set(amount, room);
     }
 
+    /// The bass boost, 0 (off) to 100. Takes effect at once, gliding there.
+    pub fn set_bass(&self, amount: u8) {
+        self.status.reverb.set_bass(amount);
+    }
+
     /// Takes effect at once.
     pub fn set_speed(&self, speed: f32) {
         self.status.speed.set(speed);
