@@ -24,6 +24,8 @@ pub enum Change {
     /// `(videoId, setVideoId)` each, the second empty when the song has no known entry.
     Removed { id: String, items: Vec<(String, String)> },
     Renamed { id: String, title: String },
+    /// Its picture changed.
+    Cover { id: String },
     Deleted { id: String },
 }
 

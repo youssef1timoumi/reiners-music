@@ -25,6 +25,7 @@
 //! | `POST /v1/playlists/<id>/add` | adds songs to one of the account's own |
 //! | `POST /v1/playlists/<id>/remove` | takes a song out of one |
 //! | `POST /v1/playlists/<id>/rename`, `/delete` | gives one a new name, or deletes it |
+//! | `POST /v1/playlists/<id>/cover` | a JPEG or PNG for its picture, made square and sent to YouTube Music |
 //! | `GET /v1/outputs` | where this computer can play: its sound cards, and speakers on the network; `{"cmd":"output"}` picks one |
 //! | `GET /v1/downloads` | songs downloaded here |
 //! | `GET /v1/lyrics?id=&title=&artist=&album=&duration=` | the song's lyrics, from the source picked here, timed when they are |
@@ -963,7 +964,7 @@ fn outputs() -> Vec<Value> {
 }
 
 /// Changes a playlist of the account's own: `what` is its id, then `/add`, `/remove`,
-/// `/rename` or `/delete`. Adding songs it has already says so (`duplicates`) and adds none.
+/// `/rename`, `/cover` or `/delete`. Adding songs it has already says so (`duplicates`) and adds none.
 async fn change_list(what: &str, body: &[u8], inner: &Inner) -> anyhow::Result<Answer> {
     let backend = &inner.backend;
     let epoch = backend.api().epoch();
@@ -1000,6 +1001,19 @@ async fn change_list(what: &str, body: &[u8], inner: &Inner) -> anyhow::Result<A
             }
             None => Answer::error("400 Bad Request", "a playlist needs a name"),
         },
+        "cover" => {
+            let api = backend.api();
+            let Some(session) = api.account() else {
+                return Ok(Answer::error("409 Conflict", "sign in on the computer to change the picture"));
+            };
+            let picture = body.to_vec();
+            let Ok(jpeg) = tokio::task::spawn_blocking(move || crate::art::playlist_cover(&picture)).await? else {
+                return Ok(Answer::error("400 Bad Request", "not a picture"));
+            };
+            let blob = session.upload_playlist_cover(&backend.http(), id, jpeg).await?;
+            crate::ytm::set_playlist_cover(&api, id, &blob).await?;
+            tell(inner, Some(Cmd::List(Change::Cover { id: id.to_owned() })))
+        }
         "delete" => {
             crate::ytm::delete_playlist(&backend.api(), id).await?;
             inner.edits.lock().unwrap().deleted(epoch, id);

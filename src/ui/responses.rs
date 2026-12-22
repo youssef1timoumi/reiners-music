@@ -257,6 +257,7 @@ impl App {
                 }
                 self.on_playlist_changed(id, PlaylistChange::Updated);
             }
+            Change::Cover { id } => self.on_playlist_changed(id, PlaylistChange::Updated),
             Change::Deleted { id } => {
                 // A song waiting to be taken out of it has nothing to go out of.
                 self.settle_removal(&id);
