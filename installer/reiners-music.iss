@@ -8,7 +8,7 @@
 #define AppName "reiners-music"
 ; A nightly build passes its own: iscc /DAppVersion=0.2.34-nightly.20261110
 #ifndef AppVersion
-  #define AppVersion "0.5.0"
+  #define AppVersion "0.6.0"
 #endif
 #define AppExe "reiners-music.exe"
 #ifdef Arm64
