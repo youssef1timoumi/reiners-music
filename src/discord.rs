@@ -30,6 +30,10 @@ pub const APP_NAME: &str = "Reiner's Music";
 pub const ICON: &str = "https://music.reinersbot.space/icon-192.png";
 
 const RETRY: Duration = Duration::from_secs(15);
+/// The least time between two cards sent. Discord takes five every 20 s and drops the
+/// rest without a word: a speed slider dragged would leave the card on a time that's
+/// no longer true, its bar stuck at the end while the song plays on.
+const GAP: Duration = Duration::from_millis(4_200);
 
 /// What a line of the card shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -390,8 +394,14 @@ fn run(id: &str, rx: Receiver<Option<Card>>) {
     let mut want: Option<Card> = None;
     let mut dirty = false;
     let mut next_try = Instant::now();
+    let mut sent_at: Option<Instant> = None;
     loop {
-        match rx.recv_timeout(RETRY) {
+        // Waiting out the gap, newer cards still come in: the last one goes.
+        let wait = match sent_at.map(|t| GAP.saturating_sub(t.elapsed())) {
+            Some(left) if dirty && !left.is_zero() => left,
+            _ => RETRY,
+        };
+        match rx.recv_timeout(wait) {
             Ok(p) => {
                 // Let a burst (skip, skip, seek) settle, then send only the last state.
                 std::thread::sleep(Duration::from_millis(400));
@@ -401,7 +411,7 @@ fn run(id: &str, rx: Receiver<Option<Card>>) {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
-        if !dirty {
+        if !dirty || sent_at.is_some_and(|t| t.elapsed() < GAP) {
             continue;
         }
         if client.is_none() {
@@ -421,6 +431,7 @@ fn run(id: &str, rx: Receiver<Option<Card>>) {
             }
         }
         let c = client.as_mut().expect("connected above");
+        sent_at = Some(Instant::now());
         let res = match &want {
             Some(card) => c.set_activity(activity(card)),
             None => c.clear_activity(),
