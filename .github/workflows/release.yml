@@ -295,12 +295,8 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.skip != 'true'
     runs-on: macos-latest
-    strategy:
-      # One after the other: with one Mac free, the other job waits 15 minutes and is cancelled.
-      max-parallel: 1
-      matrix:
-        arch: [aarch64, x86_64]
-    name: macos (${{ matrix.arch }})
+    # Both builds in one job: a job no Mac is free for is cancelled after 15 minutes, and
+    # with one each, the second often was.
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -312,52 +308,49 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.arch }}-apple-darwin
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.arch }}
 
       # The tests run on the Apple silicon runner itself; a release isn't published
       # without them passing.
       - name: Test
-        if: matrix.arch == 'aarch64'
         run: cargo test --locked --target aarch64-apple-darwin
 
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.arch }}-apple-darwin
+        run: cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
 
       # The installer: a disk image with the app and an Applications link to drag it
       # to. And the portable zip: the app with the portable marker, README and LICENSE.
       # The updater on macOS reads them too.
       - name: Build installer and portable zip
-        env:
-          ARCH: ${{ matrix.arch }}
         run: |
-          bin="target/$ARCH-apple-darwin/release/reiners-music"
-          stage="out/dmg-$ARCH"
-          dmg="out/reiners-music-setup-$VERSION-macos-$ARCH.dmg"
-          mkdir -p "$stage"
-          sh macos/bundle.sh "$bin" "$VERSION" "$stage"
-          ln -s /Applications "$stage/Applications"
-          # hdiutil on the hosted runners sometimes fails with "Resource busy"; retry.
-          for try in 1 2 3; do
-            hdiutil create -volname "YT Music" -srcfolder "$stage" -ov -format UDZO "$dmg" && break
-            sleep 10
+          for ARCH in aarch64 x86_64; do
+            bin="target/$ARCH-apple-darwin/release/reiners-music"
+            stage="out/dmg-$ARCH"
+            dmg="out/reiners-music-setup-$VERSION-macos-$ARCH.dmg"
+            mkdir -p "$stage"
+            sh macos/bundle.sh "$bin" "$VERSION" "$stage"
+            ln -s /Applications "$stage/Applications"
+            # hdiutil on the hosted runners sometimes fails with "Resource busy"; retry.
+            for try in 1 2 3; do
+              hdiutil create -volname "YT Music" -srcfolder "$stage" -ov -format UDZO "$dmg" && break
+              sleep 10
+            done
+            [ -f "$dmg" ]
+            dir="reiners-music-portable-$VERSION-macos-$ARCH"
+            mkdir -p "out/$dir"
+            sh macos/bundle.sh "$bin" "$VERSION" "out/$dir" portable
+            cp README.md LICENSE "out/$dir/"
+            ditto -c -k --norsrc --keepParent "out/$dir" "out/$dir.zip"
           done
-          [ -f "$dmg" ]
-          dir="reiners-music-portable-$VERSION-macos-$ARCH"
-          mkdir -p "out/$dir"
-          sh macos/bundle.sh "$bin" "$VERSION" "out/$dir" portable
-          cp README.md LICENSE "out/$dir/"
-          ditto -c -k --norsrc --keepParent "out/$dir" "out/$dir.zip"
 
       - uses: actions/upload-artifact@v5
         with:
-          name: macos-${{ matrix.arch }}
+          name: macos
           path: |
-            out/reiners-music-setup-${{ env.VERSION }}-macos-${{ matrix.arch }}.dmg
-            out/reiners-music-portable-${{ env.VERSION }}-macos-${{ matrix.arch }}.zip
+            out/reiners-music-setup-${{ env.VERSION }}-macos-*.dmg
+            out/reiners-music-portable-${{ env.VERSION }}-macos-*.zip
           if-no-files-found: error
 
   # Waits for the Arch package, but goes ahead without it if it failed.
