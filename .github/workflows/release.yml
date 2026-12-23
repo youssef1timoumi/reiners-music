@@ -296,6 +296,8 @@ jobs:
     if: needs.prepare.outputs.skip != 'true'
     runs-on: macos-latest
     strategy:
+      # One after the other: with one Mac free, the other job waits 15 minutes and is cancelled.
+      max-parallel: 1
       matrix:
         arch: [aarch64, x86_64]
     name: macos (${{ matrix.arch }})
