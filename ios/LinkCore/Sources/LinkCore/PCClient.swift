@@ -6,12 +6,15 @@ import FoundationNetworking
 public enum LinkError: LocalizedError, Equatable {
     case notFound
     case unlinked
+    /// No internet, for what this iPhone asks for itself.
+    case offline
     case refused(String)
 
     public var errorDescription: String? {
         switch self {
         case .notFound: return "Can't reach your computer. Is Reiner's Music open, with Phone link on, on the same Wi-Fi?"
         case .unlinked: return "Your computer has a new code. Scan it to link again."
+        case .offline: return "Can't reach YouTube. Is this iPhone online?"
         case .refused(let why): return why
         }
     }
@@ -42,6 +45,11 @@ public actor PCClient {
 
     public func state() async throws -> PCState { try await get("/v1/state", timeout: 5) }
 
+    /// Whether it answers, whatever it says: a server's state is shorter than a computer's.
+    public func reachable() async throws {
+        _ = try await ask("GET", "/v1/state", timeout: 5)
+    }
+
     // MARK: A server's account (signed in with Google)
 
     public func devices() async throws -> AccountDevices { try await get("/v1/devices", timeout: 10) }
@@ -64,6 +72,8 @@ public actor PCClient {
         _ = try await ask("POST", "/v1/account/signout", timeout: 10)
     }
     public func library() async throws -> Library { try await get("/v1/library") }
+    /// YouTube Music's Home. Older versions of the desktop app have none.
+    public func home() async throws -> Home { try await get("/v1/home") }
     public func downloads() async throws -> [Song] { try await get("/v1/downloads") }
     /// Playlists and albums downloaded on the computer. Older versions of the desktop app have none.
     public func offline() async throws -> [OfflineList] { try await get("/v1/offline") }
@@ -100,6 +110,12 @@ public actor PCClient {
 
     public func rename(_ list: String, to title: String) async throws {
         _ = try await change("/\(Self.safe(list))/rename", JSONEncoder().encode(["title": title]))
+    }
+
+    /// A new picture for one of the account's own playlists: the computer makes it square
+    /// and gives it to YouTube Music.
+    public func setCover(_ list: String, jpeg: Data) async throws {
+        _ = try await change("/\(Self.safe(list))/cover", jpeg)
     }
 
     public func delete(_ list: String) async throws {
@@ -142,6 +158,9 @@ public actor PCClient {
             URLQueryItem(name: "pos", value: String(Int(max(seconds, 0) * 1000))),
             URLQueryItem(name: "play", value: playing ? "1" : "0"),
         ]
+        // For the computer to show it with its cover and length.
+        if let length = song?.duration { parts.queryItems?.append(URLQueryItem(name: "dur", value: String(length))) }
+        if let cover = song?.cover, cover.count <= 500 { parts.queryItems?.append(URLQueryItem(name: "cover", value: cover)) }
         // A plus stays a plus: the computer reads it as a space otherwise.
         now = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
     }
@@ -159,6 +178,19 @@ public actor PCClient {
         }
         let play = Play(songs: songs, index: index, position_ms: Int(max(seconds, 0) * 1000))
         _ = try await ask("POST", "/v1/play", body: JSONEncoder().encode(play), timeout: 10)
+    }
+
+    /// Sends `songs` to Discord, through Reiner's Music here, with the key Reiner's AI gave.
+    public func discordPlay(key: String, guild: String, channel: String, name: String, title: String, songs: [Song]) async throws {
+        struct Ask: Encodable { var key, guild, channel, name, title: String; var songs: [Song] }
+        let body = try JSONEncoder().encode(Ask(key: key, guild: guild, channel: channel, name: name, title: title, songs: songs))
+        _ = try await ask("POST", "/v1/discord/play", body: body, timeout: 20)
+    }
+
+    /// Whether the songs are still being sent from here, and what went wrong.
+    public func discordStatus(key: String) async throws -> DiscordSending {
+        let body = try JSONEncoder().encode(["key": key])
+        return try JSONDecoder().decode(DiscordSending.self, from: await ask("POST", "/v1/discord/status", body: body, timeout: 10))
     }
 
     private func get<T: Decodable>(_ path: String, _ query: [String: String] = [:], timeout: Double = 30) async throws -> T {

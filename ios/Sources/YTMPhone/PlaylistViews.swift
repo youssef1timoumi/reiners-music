@@ -1,3 +1,4 @@
+import UIKit
 import LinkCore
 import SwiftUI
 
@@ -7,24 +8,129 @@ struct Adding: Identifiable {
     let songs: [Song]
 }
 
-extension AppModel {
-    /// Playlists are the computer's account's: it's the one that changes them.
-    private func editor() throws -> PCClient {
-        guard connected, let computer else {
-            throw LinkError.refused("Changing playlists needs your computer. Open Reiner's Music on it, on the same Wi-Fi as this iPhone.")
+/// A playlist change made while the computer was off: kept here, and done there once it's back.
+enum PendingEdit: Codable, Equatable {
+    /// A playlist made here; `id` starts with "local-" till the computer makes it.
+    case make(id: String, title: String, songs: [Song])
+    case add(list: String, songs: [Song])
+    case remove(list: String, song: Song, entry: String?)
+    case rename(list: String, title: String)
+    /// Its new picture is in `PlaylistCovers`.
+    case cover(list: String)
+    case delete(list: String)
+
+    var list: String {
+        switch self {
+        case .make(let id, _, _): return id
+        case .add(let list, _), .remove(let list, _, _), .rename(let list, _), .cover(let list), .delete(let list): return list
         }
-        return computer
+    }
+
+    static func isLocal(_ id: String) -> Bool { id.hasPrefix("local-") }
+
+    private static let key = "pending playlist edits"
+
+    static func saved() -> [PendingEdit] {
+        UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode([PendingEdit].self, from: $0) } ?? []
+    }
+
+    static func save(_ edits: [PendingEdit]) {
+        if edits.isEmpty {
+            UserDefaults.standard.removeObject(forKey: key)
+        } else if let data = try? JSONEncoder().encode(edits) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+}
+
+extension AppModel {
+    /// Playlists are the computer's account's: it changes them. With it off, the change is
+    /// made here and done there later (`sendEdits`).
+    private var editor: PCClient? { connected ? computer : nil }
+
+    private func mayKeep() throws {
+        guard link != nil else {
+            throw LinkError.refused("Changing playlists needs your computer. Link it in Settings.")
+        }
+    }
+
+    /// The library as last seen, changed here.
+    private func editLibrary(_ change: (inout Library) -> Void) {
+        guard var library: Library = store.remembered("library") else { return }
+        change(&library)
+        store.remember(library, as: "library")
+    }
+
+    /// Whether a change to `list` waits for the computer: what's here is newer than what's there.
+    func waits(_ list: String) -> Bool {
+        PendingEdit.isLocal(list) || pendingEdits.contains { $0.list == list }
+    }
+
+    /// For a playlist made here: its edit, changed.
+    private func editMade(_ id: String, _ change: (inout String, inout [Song]) -> Void) {
+        guard let i = pendingEdits.firstIndex(where: { if case .make(id, _, _) = $0 { return true } else { return false } }),
+              case .make(_, var title, var songs) = pendingEdits[i] else { return }
+        change(&title, &songs)
+        pendingEdits[i] = .make(id: id, title: title, songs: songs)
+        let count = songs.count, cover = songs.first?.cover
+        editLibrary { library in
+            if let at = library.playlists.firstIndex(where: { $0.id == id }) {
+                library.playlists[at].subtitle = ownSubtitle(count)
+                library.playlists[at].cover = cover
+            }
+        }
+    }
+
+    /// Playlists made here by an older version still say they wait for the computer:
+    /// they read like the rest now.
+    func tidyOldSubtitles() {
+        editLibrary { library in
+            for i in library.playlists.indices where library.playlists[i].subtitle == "Waiting for your computer" {
+                let songs: [Song] = store.remembered("playlist-\(library.playlists[i].id)") ?? []
+                library.playlists[i].subtitle = ownSubtitle(songs.count)
+            }
+        }
+    }
+
+    /// As the account's own playlists are shown: "Reiner • 14 tracks".
+    private func ownSubtitle(_ count: Int) -> String {
+        let name = profileName.isEmpty ? (account?.name ?? "") : profileName
+        let tracks = count == 1 ? "1 track" : "\(count) tracks"
+        return name.isEmpty ? tracks : "\(name) • \(tracks)"
     }
 
     func makePlaylist(_ title: String, songs: [Song] = []) async throws {
-        try await editor().makePlaylist(title, songs: songs)
+        if let pc = editor {
+            try await pc.makePlaylist(title, songs: songs)
+            added = "Made \(title)"
+        } else {
+            try mayKeep()
+            let id = "local-" + UUID().uuidString
+            store.remember(songs, as: "playlist-\(id)")
+            editLibrary { $0.playlists.insert(ListCard(kind: "playlist", id: id, title: title, subtitle: ownSubtitle(songs.count), cover: songs.first?.cover), at: 0) }
+            pendingEdits.append(.make(id: id, title: title, songs: songs))
+            added = "Made \(title)"
+        }
         listsChanged += 1
-        added = "Made \(title)"
     }
 
     /// False when the playlist has some of them already, and none were added.
     func add(_ songs: [Song], to card: ListCard, again: Bool = false) async throws -> Bool {
-        guard try await editor().add(songs, to: card.id, again: again) else { return false }
+        if let pc = editor {
+            guard try await pc.add(songs, to: card.id, again: again) else { return false }
+        } else {
+            try mayKeep()
+            let key = "\(card.kind)-\(card.id)"
+            let there: [Song] = store.savedList(card.id)?.songs ?? store.remembered(key) ?? []
+            let ids = Set(there.map(\.id))
+            if !again, songs.contains(where: { ids.contains($0.id) }) { return false }
+            store.remember(there + songs, as: key)
+            if PendingEdit.isLocal(card.id) {
+                editMade(card.id) { _, list in list += songs }
+            } else {
+                pendingEdits.append(.add(list: card.id, songs: songs))
+            }
+        }
         // Kept downloaded: the new ones come too.
         if let kept = store.savedList(card.id) { download(list: kept.card, songs: kept.songs + songs) }
         listsChanged += 1
@@ -33,24 +139,103 @@ extension AppModel {
     }
 
     func take(_ song: Song, entry: String?, outOf card: ListCard) async throws {
-        try await editor().remove(song, entry: entry, from: card.id)
+        if let pc = editor {
+            try await pc.remove(song, entry: entry, from: card.id)
+        } else {
+            try mayKeep()
+            if PendingEdit.isLocal(card.id) {
+                editMade(card.id) { _, list in
+                    if let i = list.firstIndex(where: { $0.id == song.id }) { list.remove(at: i) }
+                }
+            } else {
+                pendingEdits.append(.remove(list: card.id, song: song, entry: entry))
+            }
+        }
         listsChanged += 1
         added = "Removed from \(card.title)"
     }
 
     func rename(_ card: ListCard, to title: String) async throws {
-        try await editor().rename(card.id, to: title)
+        if let pc = editor {
+            try await pc.rename(card.id, to: title)
+        } else {
+            try mayKeep()
+            editLibrary { library in
+                if let i = library.playlists.firstIndex(where: { $0.id == card.id }) { library.playlists[i].title = title }
+            }
+            if PendingEdit.isLocal(card.id) {
+                editMade(card.id) { name, _ in name = title }
+            } else {
+                pendingEdits.append(.rename(list: card.id, title: title))
+            }
+        }
         store.renameList(card.id, to: title)
         listsChanged += 1
         added = "Renamed to \(title)"
     }
 
+    /// A new picture, shown here at once. YouTube Music takes a moment to show it: till its
+    /// cover changes, this one stands in (`PlaylistCovers.apply`).
+    func setCover(_ card: ListCard, image: UIImage) async throws -> String {
+        guard let jpeg = squareJPEG(image, side: 1000) else { throw LinkError.refused("That picture can't be used.") }
+        if let pc = editor {
+            try await pc.setCover(card.id, jpeg: jpeg)
+        } else {
+            try mayKeep()
+            pendingEdits.removeAll { $0 == .cover(list: card.id) }
+            pendingEdits.append(.cover(list: card.id))
+        }
+        let shown = PlaylistCovers.keep(jpeg, for: card.id, was: card.cover)
+        editLibrary { library in
+            if let i = library.playlists.firstIndex(where: { $0.id == card.id }) { library.playlists[i].cover = shown }
+        }
+        listsChanged += 1
+        added = "Changed the picture"
+        return shown
+    }
+
     /// Gone from the account, and from here; what was downloaded stays in Downloads.
     func delete(_ card: ListCard) async throws {
-        try await editor().delete(card.id)
+        if let pc = editor {
+            try await pc.delete(card.id)
+        } else {
+            try mayKeep()
+            editLibrary { $0.playlists.removeAll { $0.id == card.id } }
+            // What was waiting for it doesn't matter now.
+            pendingEdits.removeAll { $0.list == card.id }
+            if !PendingEdit.isLocal(card.id) { pendingEdits.append(.delete(list: card.id)) }
+        }
         store.forgetList(card.id)
         listsChanged += 1
         added = "Deleted \(card.title)"
+    }
+
+    /// Does on the computer, in order, what was changed here while it was off.
+    func sendEdits() async {
+        guard !sendingEdits, connected, let computer, !pendingEdits.isEmpty else { return }
+        sendingEdits = true
+        defer { sendingEdits = false }
+        var done = 0
+        while let edit = pendingEdits.first {
+            do {
+                switch edit {
+                case .make(_, let title, let songs): try await computer.makePlaylist(title, songs: songs)
+                case .add(let list, let songs): _ = try await computer.add(songs, to: list, again: true)
+                case .remove(let list, let song, let entry): try await computer.remove(song, entry: entry, from: list)
+                case .rename(let list, let title): try await computer.rename(list, to: title)
+                case .cover(let list):
+                    if let jpeg = PlaylistCovers.picture(for: list) { try await computer.setCover(list, jpeg: jpeg) }
+                case .delete(let list): try await computer.delete(list)
+                }
+                done += 1
+            } catch LinkError.refused {
+                // The computer said no (the playlist went meanwhile): nothing to try again.
+            } catch {
+                break  // Out of reach again: the rest wait.
+            }
+            if pendingEdits.first == edit { pendingEdits.removeFirst() }
+        }
+        if done > 0 { listsChanged += 1 }
     }
 }
 
@@ -123,20 +308,80 @@ private struct EditPlaylist: ViewModifier {
 private struct NamePlaylist: ViewModifier {
     @Binding var asking: Bool
     let make: (String) -> Void
-    @State private var name = ""
 
     func body(content: Content) -> some View {
-        content.alert("New playlist", isPresented: $asking) {
-            TextField("Name", text: $name)
-            Button("Create") {
-                let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                name = ""
-                if !title.isEmpty { make(title) }
-            }
-            Button("Cancel", role: .cancel) { name = "" }
-        } message: {
-            Text("It's private, and shows on your computer too.")
+        content.sheet(isPresented: $asking) {
+            NewPlaylistSheet(make: make)
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(Color.sheet)
         }
+    }
+}
+
+/// A new playlist's name: a big field under its cover-to-be, as the music apps do it.
+private struct NewPlaylistSheet: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let make: (String) -> Void
+    @State private var name = ""
+    @FocusState private var typing: Bool
+
+    private var title: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 22) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.08))
+                    Image(systemName: "music.note")
+                        .font(.system(size: 40, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.4))
+                }
+                .frame(width: 120, height: 120)
+
+                TextField("Playlist name", text: $name)
+                    .font(.title2.weight(.bold))
+                    .multilineTextAlignment(.center)
+                    .focused($typing)
+                    .submitLabel(.done)
+                    .onSubmit(create)
+                    .padding(.vertical, 12)
+                    .overlay(alignment: .bottom) {
+                        Rectangle().fill(typing ? Color.gold : Color.white.opacity(0.15)).frame(height: 2)
+                            .animation(.easeOut(duration: 0.2), value: typing)
+                    }
+                    .padding(.horizontal, 32)
+
+                Label("Private · on your computer too", systemImage: "lock.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 8)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.foregroundStyle(.secondary)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Create", action: create)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(title.isEmpty ? Color.secondary : Color.gold)
+                        .disabled(title.isEmpty)
+                }
+            }
+            .navigationTitle("New playlist")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .onAppear { typing = true }
+    }
+
+    private func create() {
+        guard !title.isEmpty else { return }
+        let made = title
+        dismiss()
+        make(made)
     }
 }
 
@@ -171,6 +416,7 @@ struct AddToPlaylist: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .songRow()
                 ForEach(shown) { card in
                     Button { add(to: card) } label: {
                         HStack(spacing: 12) {
@@ -186,10 +432,13 @@ struct AddToPlaylist: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .songRow()
                 }
-                if cards == nil { ProgressView().frame(maxWidth: .infinity) }
+                if cards == nil { ProgressView().frame(maxWidth: .infinity).songRow() }
             }
             .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(Color.sheet.ignoresSafeArea())
             .disabled(busy)
             .overlay { if busy { ProgressView().controlSize(.large) } }
             .searchable(text: $filter, prompt: "Find a playlist")
@@ -258,9 +507,9 @@ struct AddSongs: View {
         NavigationStack {
             List {
                 if searching {
-                    ProgressView().frame(maxWidth: .infinity)
+                    ProgressView().frame(maxWidth: .infinity).songRow()
                 } else if found.isEmpty {
-                    Text("Search for a song, then tap + to add it.").font(.footnote).foregroundStyle(.secondary)
+                    Text("Search for a song, then tap + to add it.").font(.footnote).foregroundStyle(.secondary).songRow()
                 }
                 ForEach(Array(found.enumerated()), id: \.offset) { _, song in
                     HStack(spacing: 12) {
@@ -273,7 +522,7 @@ struct AddSongs: View {
                         if going.contains(song.id) {
                             ProgressView()
                         } else if there.contains(song.id) {
-                            Image(systemName: "checkmark.circle.fill").font(.title2).foregroundStyle(.red)
+                            Image(systemName: "checkmark.circle.fill").font(.title2).foregroundStyle(.gold)
                                 .accessibilityLabel("In the playlist")
                         } else {
                             Button { add(song) } label: { Image(systemName: "plus.circle").font(.title2) }
@@ -281,9 +530,12 @@ struct AddSongs: View {
                                 .accessibilityLabel("Add \(song.title)")
                         }
                     }
+                    .songRow()
                 }
             }
             .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(Color.sheet.ignoresSafeArea())
             .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "Songs, artists")
             .onSubmit(of: .search) { search() }
             .navigationTitle("Add to \(card.title)")
@@ -295,11 +547,11 @@ struct AddSongs: View {
 
     private func search() {
         let query = text.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty, let source = model.source else { return }
+        guard !query.isEmpty else { return }
         searching = true
         Task {
             do {
-                let songs = try await source.search(query)
+                let songs = try await model.fetch { try await $0.search(query) }
                 if query == text.trimmingCharacters(in: .whitespaces) { found = songs }
             } catch {
                 failed = error.localizedDescription
@@ -320,5 +572,63 @@ struct AddSongs: View {
             }
             going.remove(song.id)
         }
+    }
+}
+
+/// Pictures given to playlists here, kept till YouTube Music shows them: each with the
+/// cover the playlist had before, so it's known once the new one is there.
+enum PlaylistCovers {
+    private static let key = "playlist covers"
+    private static var folder: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("playlist-covers", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// Playlist id: [the file's name, the cover before].
+    private static var saved: [String: [String]] {
+        get { UserDefaults.standard.dictionary(forKey: key) as? [String: [String]] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: key) }
+    }
+
+    /// Kept, and its address to show it by. A new name each time, so nothing shows the last one.
+    static func keep(_ jpeg: Data, for list: String, was: String?) -> String {
+        drop(list)
+        let name = "\(list.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" })-\(Int(Date().timeIntervalSince1970)).jpg"
+        let file = folder.appendingPathComponent(name)
+        try? jpeg.write(to: file, options: .atomic)
+        saved[list] = [name, was ?? saved[list]?[1] ?? ""]
+        return file.absoluteString
+    }
+
+    static func picture(for list: String) -> Data? {
+        saved[list].flatMap { try? Data(contentsOf: folder.appendingPathComponent($0[0])) }
+    }
+
+    private static func drop(_ list: String) {
+        if let name = saved[list]?[0] { try? FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
+        saved[list] = nil
+    }
+
+    /// The library as the computer sent it, with the pictures given here where YouTube Music
+    /// still shows the old cover; one whose cover changed there doesn't need it anymore.
+    static func apply(to library: inout Library) {
+        let all = saved
+        guard !all.isEmpty else { return }
+        for i in library.playlists.indices {
+            let id = library.playlists[i].id
+            guard let entry = all[id] else { continue }
+            if (library.playlists[i].cover ?? "") == entry[1] {
+                library.playlists[i].cover = folder.appendingPathComponent(entry[0]).absoluteString
+            } else {
+                drop(id)
+            }
+        }
+    }
+
+    /// What to show for `list` in place of `cover`.
+    static func shown(_ list: String?, _ cover: String?) -> String? {
+        guard let list, let entry = saved[list], (cover ?? "") == entry[1] || cover?.hasPrefix("file:") == true else { return cover }
+        return folder.appendingPathComponent(entry[0]).absoluteString
     }
 }

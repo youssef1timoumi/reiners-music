@@ -3,7 +3,7 @@ import Foundation
 import LinkCore
 
 /// A playlist or album downloaded here: it stays one in Downloads, and plays offline.
-struct SavedList: Codable, Identifiable, Hashable {
+struct SavedList: Codable, Identifiable, Hashable, Sendable {
     var card: ListCard
     var songs: [Song]
     var id: String { card.id }
@@ -14,12 +14,17 @@ struct SavedList: Codable, Identifiable, Hashable {
 @MainActor
 final class SongStore: ObservableObject {
     /// Newest first.
-    @Published private(set) var downloaded: [Song] = []
+    @Published private(set) var downloaded: [Song] = [] { didSet { have = Set(downloaded.map(\.id)) } }
+    /// Their ids: rows ask all the time, and a long list isn't gone through for each.
+    private var have: Set<String> = []
+    /// Downloads whose cover is here too.
+    private var covers: Set<String> = []
     /// Being fetched now.
     @Published private(set) var downloading: Set<String> = []
     /// Waiting their turn, in order. Kept on disk with those being fetched, so closing the
     /// app loses none: they carry on once the computer is reached again.
-    @Published private(set) var waiting: [Song] = []
+    @Published private(set) var waiting: [Song] = [] { didSet { inLine = Set(waiting.map(\.id)) } }
+    private var inLine: Set<String> = []
     /// Those being fetched now.
     private var active: [String: Song] = [:]
     /// Stopped for the computer being out of reach: the rest wait for it.
@@ -29,8 +34,12 @@ final class SongStore: ObservableObject {
     /// Which worker has which song, so stopping a song stops its worker.
     private var workerOf: [String: UUID] = [:]
     /// What the downloads were last started with: to start workers again after a stop.
-    private var lastSource: PCClient?
+    private var lastSource: (any MusicSource)?
     private var lastFailed: ((Song, Error) -> Void)?
+    /// Songs got to be played one time: they go by themselves once that's done.
+    @Published private(set) var once = Set(UserDefaults.standard.stringArray(forKey: "played once") ?? []) {
+        didSet { UserDefaults.standard.set(Array(once), forKey: "played once") }
+    }
     /// Bytes the downloads take.
     @Published private(set) var used: Int64 = 0
     /// Playlists and albums downloaded, newest first.
@@ -40,9 +49,10 @@ final class SongStore: ObservableObject {
     private let cache: URL
     private let listCache: URL
     private var loads: [String: Task<URL, Error>] = [:]
-    private static let cacheLimit = 1_000_000_000
-    /// Songs fetched at once: the computer fetches each from the web first, which is slow alone.
-    private static let atOnce = 3
+    private let disk = Disk.shared
+    private nonisolated static let cacheLimit = 1_000_000_000
+    /// Songs fetched at once.
+    private static let atOnce = 4
 
     init() {
         let files = FileManager.default
@@ -58,17 +68,42 @@ final class SongStore: ObservableObject {
         for var folder in [kept, listCache] {
             try? folder.setResourceValues(values)
         }
-        if let data = try? Data(contentsOf: index), let songs = try? JSONDecoder().decode([Song].self, from: data) {
-            downloaded = songs.filter { files.fileExists(atPath: file($0.id, in: kept).path) }
-        }
-        if let data = try? Data(contentsOf: listsIndex), let saved = try? JSONDecoder().decode([SavedList].self, from: data) {
-            lists = saved
-        }
-        if let data = try? Data(contentsOf: queueFile), let songs = try? JSONDecoder().decode([Song].self, from: data) {
-            let have = Set(downloaded.map(\.id))
-            waiting = songs.filter { !have.contains($0.id) }
-        }
+        let names = Set((try? files.contentsOfDirectory(atPath: kept.path)) ?? [])
+        covers = Set(names.filter { $0.hasSuffix(".jpg") }.map { String($0.dropLast(4)) })
+        downloaded = (disk.read(index, as: [Song].self) ?? []).filter { names.contains("\($0.id).m4a") }
+        have = Set(downloaded.map(\.id))
+        lists = disk.read(listsIndex) ?? []
+        waiting = (disk.read(queueFile, as: [Song].self) ?? []).filter { !have.contains($0.id) }
+        inLine = Set(waiting.map(\.id))
+        // Left from last time, when the app closed before the song was over.
+        endOnce()
         measure()
+    }
+
+    // MARK: Played once
+
+    func isOnce(_ id: String) -> Bool { once.contains(id) }
+
+    /// Here to be played one time: see `endOnce`.
+    func getOnce(_ song: Song, from source: any MusicSource) async throws {
+        downloading.insert(song.id)
+        defer { downloading.remove(song.id) }
+        let words = Task { try? await source.lyrics(song) }
+        _ = try await fetch(song, from: source)
+        once.insert(song.id)
+        Task {
+            // Gone already if it was skipped meanwhile.
+            if let words = await words.value, isOnce(song.id) { keepLyrics(words, for: song.id) }
+        }
+    }
+
+    /// The songs to be played once have been, but for the one playing now.
+    func endOnce(except id: String? = nil) {
+        for gone in once where gone != id {
+            try? FileManager.default.removeItem(at: file(gone, in: cache))
+            if !have.contains(gone) { disk.remove([lyricsFile(gone)]) }
+            once.remove(gone)
+        }
     }
 
     private var index: URL { kept.appending(path: "index.json") }
@@ -76,8 +111,7 @@ final class SongStore: ObservableObject {
     private var queueFile: URL { kept.appending(path: "queue.json") }
 
     private func saveQueue() {
-        let all = Array(active.values) + waiting
-        if let data = try? JSONEncoder().encode(all) { try? data.write(to: queueFile, options: .atomic) }
+        disk.write(Array(active.values) + waiting, to: queueFile)
     }
 
     // MARK: Playlists kept
@@ -86,7 +120,7 @@ final class SongStore: ObservableObject {
 
     /// How many of its songs are on the phone, of how many.
     func progress(_ list: SavedList) -> (here: Int, of: Int) {
-        (list.songs.filter(isDownloaded).count, list.songs.count)
+        (list.songs.reduce(0) { $0 + (isDownloaded($1) ? 1 : 0) }, list.songs.count)
     }
 
     /// Kept as a playlist, with its songs as they are now: first, as the newest.
@@ -101,7 +135,7 @@ final class SongStore: ObservableObject {
         guard let list = savedList(id) else { return }
         lists.removeAll { $0.id == id }
         let others = Set(lists.flatMap { $0.songs.map(\.id) })
-        for song in list.songs where !others.contains(song.id) { delete(song) }
+        delete(list.songs.filter { !others.contains($0.id) })
         saveLists()
     }
 
@@ -117,13 +151,11 @@ final class SongStore: ObservableObject {
         saveLists()
     }
 
-    private func saveLists() {
-        if let data = try? JSONEncoder().encode(lists) { try? data.write(to: listsIndex, options: .atomic) }
-    }
+    private func saveLists() { disk.write(lists, to: listsIndex) }
 
     private func file(_ id: String, in folder: URL) -> URL { folder.appending(path: "\(id).m4a") }
 
-    func isDownloaded(_ song: Song) -> Bool { downloaded.contains { $0.id == song.id } }
+    func isDownloaded(_ song: Song) -> Bool { have.contains(song.id) }
 
     // MARK: Resync
 
@@ -135,27 +167,31 @@ final class SongStore: ObservableObject {
     /// Every download looked over: a song whose file is missing or won't open is fetched
     /// again, as are songs a downloaded playlist has gained or lacks; lyrics and covers
     /// missing are fetched. Songs to fetch go through the download queue.
-    func resync(from pc: PCClient, failed: @escaping (Song, Error) -> Void) async {
+    func resync(from pc: any MusicSource, getter: any MusicSource, failed: @escaping (Song, Error) -> Void) async {
         guard resyncing == nil else { return }
         resynced = nil
-        var broken: [Song] = []
-        for song in downloaded where !plays(file(song.id, in: kept)) {
-            try? FileManager.default.removeItem(at: file(song.id, in: kept))
-            downloaded.removeAll { $0.id == song.id }
-            broken.append(song)
+        resyncing = (0, downloaded.count)
+        let files = downloaded.map { ($0, file($0.id, in: kept)) }
+        // Each is opened: with many songs that takes a while.
+        let broken = await Task.detached(priority: .userInitiated) { files.filter { !Self.plays($0.1) }.map(\.0) }.value
+        if !broken.isEmpty {
+            let ids = Set(broken.map(\.id))
+            for song in broken { try? FileManager.default.removeItem(at: file(song.id, in: kept)) }
+            downloaded.removeAll { ids.contains($0.id) }
+            save()
+            measure()
         }
-        if !broken.isEmpty { save(); measure() }
         if let library: Library = remembered("library") { await adopt(library.playlists + library.albums, from: pc) }
 
-        // Playlists as they are now on the computer: new songs come too.
+        // Playlists as they are now on the computer: new songs come too. A mix stays as it was.
         var gained: [Song] = []
         for list in lists {
-            let songs = (try? await pc.list(list.card).songs) ?? list.songs
+            let songs = list.card.changesByItself ? list.songs : (try? await pc.list(list.card).songs) ?? list.songs
             if songs != list.songs, !songs.isEmpty { replaceSongs(of: list.id, with: songs) }
             gained += songs.filter { !isDownloaded($0) }
         }
         let refetch = broken + gained.filter { song in !broken.contains { $0.id == song.id } }
-        download(refetch, from: pc, failed: failed)
+        download(refetch, from: getter, failed: failed)
 
         // Lyrics and covers for the rest, a few at a time.
         let here = downloaded
@@ -163,7 +199,7 @@ final class SongStore: ObservableObject {
         var lyricsFound = 0
         let jobs = here.map { song in
             let cover = kept.appending(path: "\(song.id).jpg")
-            return (song, lyricsKept(song.id) == nil, cover, !FileManager.default.fileExists(atPath: cover.path))
+            return (song, !hasLyrics(song.id), cover, !covers.contains(song.id))
         }
         await withTaskGroup(of: Bool.self) { group in
             var next = jobs.makeIterator()
@@ -174,6 +210,7 @@ final class SongStore: ObservableObject {
                     if needsCover, let text = song.cover, let url = URL(string: text),
                        let (data, _) = try? await URLSession.shared.data(from: url) {
                         try? data.write(to: cover, options: .atomic)
+                        await MainActor.run { _ = self.covers.insert(song.id) }
                     }
                     if needsLyrics, let words = try? await pc.lyrics(song), !words.lines.isEmpty {
                         await MainActor.run { self.keepLyrics(words, for: song.id) }
@@ -199,7 +236,7 @@ final class SongStore: ObservableObject {
     }
 
     /// Whether a downloaded file is there and opens as audio with some length.
-    private func plays(_ url: URL) -> Bool {
+    private nonisolated static func plays(_ url: URL) -> Bool {
         guard let audio = try? AVAudioFile(forReading: url) else { return false }
         return audio.length > 0
     }
@@ -207,7 +244,7 @@ final class SongStore: ObservableObject {
     /// Playlists and albums whose every song is already here, though downloaded before
     /// playlists were kept as such (or song by song), become downloaded playlists. Their
     /// songs are as last seen, else asked of the computer, when there's one.
-    func adopt(_ cards: [ListCard], from pc: PCClient?) async {
+    func adopt(_ cards: [ListCard], from pc: (any MusicSource)?) async {
         var known = Set(lists.map(\.id))
         for card in cards where !known.contains(card.id) {
             var songs: [Song]? = remembered("\(card.kind)-\(card.id)")
@@ -245,10 +282,10 @@ final class SongStore: ObservableObject {
         saveLists()
     }
 
-    func isWaiting(_ song: Song) -> Bool { downloading.contains(song.id) || waiting.contains { $0.id == song.id } }
+    func isWaiting(_ song: Song) -> Bool { downloading.contains(song.id) || inLine.contains(song.id) }
 
     /// Whether it plays without the computer.
-    func isHere(_ song: Song) -> Bool { local(song.id) != nil }
+    func isHere(_ song: Song) -> Bool { have.contains(song.id) || local(song.id) != nil }
 
     func local(_ id: String) -> URL? {
         guard !id.isEmpty else { return nil }
@@ -257,17 +294,16 @@ final class SongStore: ObservableObject {
 
     /// The downloaded song's cover, for offline.
     func cover(_ id: String) -> URL? {
-        let url = kept.appending(path: "\(id).jpg")
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        covers.contains(id) ? kept.appending(path: "\(id).jpg") : nil
     }
 
-    /// The song's file, from the computer unless it's here. Asked for twice, it's fetched once.
-    func fetch(_ song: Song, from pc: PCClient?) async throws -> URL {
+    /// The song's file, from `pc` unless it's here. Asked for twice, it's fetched once.
+    func fetch(_ song: Song, from pc: (any MusicSource)?) async throws -> URL {
         if let url = local(song.id) { return url }
         if let load = loads[song.id] { return try await load.value }
         guard let pc else { throw LinkError.notFound }
         let to = file(song.id, in: cache)
-        let load = Task<URL, Error> {
+        let load = Task<URL, Error>.detached(priority: .userInitiated) {
             let data = try await pc.song(song.id)
             try data.write(to: to, options: .atomic)
             return to
@@ -276,13 +312,13 @@ final class SongStore: ObservableObject {
         defer { loads[song.id] = nil }
         // Stopped downloads stop their request too.
         let url = try await withTaskCancellationHandler { try await load.value } onCancel: { load.cancel() }
-        prune(keeping: song.id)
+        Task.detached(priority: .utility) { [cache] in Self.prune(cache, keeping: song.id) }
         return url
     }
 
     /// Kept on the phone, a few at a time. The first problem stops the rest, as they'd
     /// fail the same way; it's given to `failed`.
-    func download(_ songs: [Song], from pc: PCClient?, failed: @escaping (Song, Error) -> Void) {
+    func download(_ songs: [Song], from pc: any MusicSource, failed: @escaping (Song, Error) -> Void) {
         let new = songs.filter { !$0.id.isEmpty && !isDownloaded($0) && !isWaiting($0) }
         var seen = Set<String>()
         waiting += new.filter { seen.insert($0.id).inserted }
@@ -294,8 +330,7 @@ final class SongStore: ObservableObject {
     }
 
     private func startWorkers() {
-        guard let failed = lastFailed else { return }
-        let pc = lastSource
+        guard let failed = lastFailed, let pc = lastSource else { return }
         for _ in 0 ..< max(0, Self.atOnce - workers.count) where !waiting.isEmpty {
             let id = UUID()
             workers[id] = Task { [weak self] in
@@ -306,14 +341,14 @@ final class SongStore: ObservableObject {
     }
 
     /// Carries on with those left, as when the app opened, or after the computer was away.
-    func resume(from pc: PCClient?, failed: @escaping (Song, Error) -> Void) {
+    func resume(from pc: any MusicSource, failed: @escaping (Song, Error) -> Void) {
         guard !waiting.isEmpty, workers.isEmpty else { return }
         download([], from: pc, failed: failed)
     }
 
     var hasLeft: Bool { !waiting.isEmpty }
 
-    private func work(_ pc: PCClient?, _ failed: @escaping (Song, Error) -> Void, as worker: UUID) async {
+    private func work(_ pc: any MusicSource, _ failed: @escaping (Song, Error) -> Void, as worker: UUID) async {
         while !held, !Task.isCancelled, !waiting.isEmpty {
             let song = waiting.removeFirst()
             downloading.insert(song.id)
@@ -326,10 +361,10 @@ final class SongStore: ObservableObject {
             } catch let problem as LinkError where problem == .unlinked {
                 waiting.insert(song, at: 0)
                 held = true
-            } catch let problem as LinkError where problem == .notFound {
-                // Out of reach, or only this song too slow? If the computer answers, it's the
+            } catch let problem as LinkError where problem == .notFound || problem == .offline {
+                // Out of reach, or only this song too slow? If where it comes from answers, it's the
                 // song: it fails alone and the rest go on, rather than it being tried for ever.
-                if let pc, (try? await pc.state()) != nil {
+                if (try? await pc.reachable()) != nil {
                     failed(song, problem)
                 } else {
                     waiting.insert(song, at: 0)
@@ -368,23 +403,49 @@ final class SongStore: ObservableObject {
         startWorkers()
     }
 
-    private func keep(_ song: Song, from pc: PCClient?) async throws {
-        let from = try await fetch(song, from: pc)
+    /// Kept at once, ahead of the queue: for a song that's to be played now.
+    func keepNow(_ song: Song, from pc: any MusicSource) async throws {
+        downloading.insert(song.id)
+        defer { downloading.remove(song.id) }
+        try await keep(song, from: pc)
+    }
+
+    private func keep(_ song: Song, from pc: any MusicSource) async throws {
+        // Its picture and lyrics come at the same time, so they show offline too: none is no
+        // reason to fail the song.
+        let needsWords = !hasLyrics(song.id)
+        let words = Task { needsWords ? try? await pc.lyrics(song) : nil }
+        let picture = Task { () -> Data? in
+            guard let text = song.cover, let url = URL(string: text) else { return nil }
+            return try? await URLSession.shared.data(from: url).0
+        }
+        let from: URL
+        do {
+            from = try await fetch(song, from: pc)
+        } catch {
+            words.cancel()
+            picture.cancel()
+            throw error
+        }
         let to = file(song.id, in: kept)
         // Copied: the player may be reading the one it was played from.
-        if from != to, !FileManager.default.fileExists(atPath: to.path) {
-            try FileManager.default.copyItem(at: from, to: to)
-        }
-        if let text = song.cover, let url = URL(string: text), let (data, _) = try? await URLSession.shared.data(from: url) {
-            try? data.write(to: kept.appending(path: "\(song.id).jpg"), options: .atomic)
-        }
-        // Its lyrics too, so they show offline: none is no reason to fail the song.
-        if lyricsKept(song.id) == nil, let pc, let words = try? await pc.lyrics(song) {
-            keepLyrics(words, for: song.id)
-        }
+        try await Task.detached(priority: .userInitiated) {
+            if from != to, !FileManager.default.fileExists(atPath: to.path) { try FileManager.default.copyItem(at: from, to: to) }
+        }.value
+        // No longer one to play once: it stays.
+        once.remove(song.id)
         if !isDownloaded(song) { downloaded.insert(song, at: 0) }
         save()
         measure()
+        // It plays already: these can take longer.
+        Task {
+            let cover = kept.appending(path: "\(song.id).jpg")
+            if let data = await picture.value, isDownloaded(song), await Task.detached(operation: { (try? data.write(to: cover, options: .atomic)) != nil }).value {
+                // Deleted meanwhile, its cover goes too.
+                if isDownloaded(song) { covers.insert(song.id) } else { disk.remove([cover]) }
+            }
+            if let words = await words.value, isDownloaded(song) { keepLyrics(words, for: song.id) }
+        }
     }
 
     // MARK: Lyrics
@@ -393,40 +454,55 @@ final class SongStore: ObservableObject {
 
     /// Lyrics fetched before: kept with a download, or from the last time it was played.
     func lyricsKept(_ id: String) -> Lyrics? {
-        guard let data = try? Data(contentsOf: lyricsFile(id)) else { return nil }
-        return try? JSONDecoder().decode(Lyrics.self, from: data)
+        disk.read(lyricsFile(id))
     }
+
+    private func hasLyrics(_ id: String) -> Bool { disk.has(lyricsFile(id)) }
 
     func keepLyrics(_ words: Lyrics, for id: String) {
-        if let data = try? JSONEncoder().encode(words) { try? data.write(to: lyricsFile(id), options: .atomic) }
+        disk.write(words, to: lyricsFile(id))
     }
 
-    func delete(_ song: Song) {
-        downloaded.removeAll { $0.id == song.id }
-        try? FileManager.default.removeItem(at: file(song.id, in: kept))
-        try? FileManager.default.removeItem(at: kept.appending(path: "\(song.id).jpg"))
-        try? FileManager.default.removeItem(at: lyricsFile(song.id))
+    func delete(_ song: Song) { delete([song]) }
+
+    private func delete(_ songs: [Song]) {
+        guard !songs.isEmpty else { return }
+        let ids = Set(songs.map(\.id))
+        downloaded.removeAll { ids.contains($0.id) }
+        covers.subtract(ids)
+        // The song at once, as it may be asked for again; what goes with it when there's time.
+        for id in ids { try? FileManager.default.removeItem(at: file(id, in: kept)) }
+        disk.remove(ids.flatMap { [kept.appending(path: "\($0).jpg"), lyricsFile($0)] })
         save()
         measure()
     }
 
     func deleteAll() {
-        for song in downloaded { delete(song) }
+        delete(downloaded)
         lists.removeAll()
         saveLists()
     }
 
-    private func save() {
-        if let data = try? JSONEncoder().encode(downloaded) { try? data.write(to: index, options: .atomic) }
-    }
+    private func save() { disk.write(downloaded, to: index) }
 
+    private var measuring = false
+
+    /// Once a second at most, while many songs come.
     private func measure() {
-        let files = (try? FileManager.default.contentsOfDirectory(at: kept, includingPropertiesForKeys: [.fileSizeKey])) ?? []
-        used = files.reduce(0) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+        guard !measuring else { return }
+        measuring = true
+        Task { [kept] in
+            try? await Task.sleep(for: .seconds(1))
+            measuring = false
+            used = await Task.detached(priority: .utility) {
+                let files = (try? FileManager.default.contentsOfDirectory(at: kept, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+                return files.reduce(0) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+            }.value
+        }
     }
 
     /// The oldest songs only played go once there's too much of them.
-    private func prune(keeping id: String) {
+    private nonisolated static func prune(_ cache: URL, keeping id: String) {
         let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
         let files = (try? FileManager.default.contentsOfDirectory(at: cache, includingPropertiesForKeys: Array(keys))) ?? []
         var all: [(url: URL, size: Int, date: Date)] = files.compactMap { url in
@@ -435,7 +511,7 @@ final class SongStore: ObservableObject {
         }
         all.sort { $0.date < $1.date }
         var total = all.reduce(0) { $0 + $1.size }
-        for old in all where total > Self.cacheLimit && old.url.lastPathComponent != "\(id).m4a" {
+        for old in all where total > cacheLimit && old.url.lastPathComponent != "\(id).m4a" {
             try? FileManager.default.removeItem(at: old.url)
             total -= old.size
         }
@@ -445,13 +521,18 @@ final class SongStore: ObservableObject {
 
     /// What the computer last gave under `key`.
     func remembered<T: Decodable>(_ key: String) -> T? {
-        guard let data = try? Data(contentsOf: listFile(key)) else { return nil }
-        return try? JSONDecoder().decode(T.self, from: data)
+        disk.read(listFile(key))
     }
 
-    func remember(_ value: some Encodable, as key: String) {
-        if let data = try? JSONEncoder().encode(value) { try? data.write(to: listFile(key), options: .atomic) }
+    /// The songs of many lists, read off the main thread.
+    func rememberedSongs(_ keys: [String]) async -> [Song] {
+        let files = keys.map(listFile)
+        return await Task.detached(priority: .userInitiated) { files.flatMap { Disk.shared.read($0, as: [Song].self) ?? [] } }.value
     }
+
+    func remember(_ value: some Encodable & Sendable, as key: String) { disk.write(value, to: listFile(key)) }
+
+    func forget(_ key: String) { disk.remove([listFile(key)]) }
 
     private func listFile(_ key: String) -> URL {
         let safe = key.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" }

@@ -1,0 +1,55 @@
+Reiner's Music for iPhone
+=========================
+
+You need: a Windows 10 or 11 computer, the iPhone (iOS 17 or newer) and its cable,
+an Apple account (a free one is enough), and internet.
+
+FIRST: if this is still a zip, right-click it and choose "Extract All".
+If Windows says "Windows protected your PC", click "More info", then "Run anyway".
+
+
+THE FIRST TIME
+
+  1. Double-click "1 - Set up".
+     It may ask you to restart the computer: do that, then open it again.
+     It asks for your Apple account. The password doesn't show while you type. That's normal.
+
+  2. Plug in the iPhone, unlock it, and tap "Trust".
+
+  3. Double-click "3 - Install on iPhone".
+
+  4. On the iPhone, this one time:
+       Settings > General > VPN & Device Management > your email > Trust
+       Settings > Privacy & Security > Developer Mode > on, then restart it
+
+
+EVERY WEEK
+
+  Plug in the iPhone and double-click "3 - Install on iPhone".
+  With a free Apple account, Apple lets the app open for 7 days at a time. Your songs,
+  playlists and settings stay. If you forget, it only stops opening until you do this.
+
+
+A NEW VERSION
+
+  Double-click "2 - Check for updates", then "3 - Install on iPhone".
+
+
+IF SOMETHING GOES WRONG
+
+  Read the red line: it says what to do. If that doesn't help, take a photo of the window
+  and send it to Reiner.
+
+
+GOOD TO KNOW
+
+  Your Apple email and password go to Apple only. The sign-in is kept on this computer, in
+  the installer's own space. The tool that signs in (xtool) talks to Apple the way a Mac
+  does, which isn't an official way: if you'd rather not use your main Apple account, make
+  a free second one for this.
+
+  To take it all off this computer: open PowerShell, type
+      wsl --unregister ReinersMusic
+  and delete the folder ReinersMusicInstaller in %LOCALAPPDATA%.
+
+  Tools used: xtool (MIT license, github.com/xtool-org/xtool) and Debian (debian.org).

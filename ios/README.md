@@ -20,6 +20,27 @@ signed for it, so you build this one and sign it with your own free Apple accoun
 - **Synced lyrics**, **slowed + reverb**, a queue.
 - **A server** can stand in for the computer when it's off: search, playlists, downloads and lyrics come from it.
 
+## Install it without building it (Windows)
+
+A release with an iPhone app has two more files: `reiners-music-<version>-iphone.ipa`, and
+`reiners-music-<version>-iphone-installer-windows.zip`, a folder with everything needed to put it
+on an iPhone. Unpack it and open `READ ME FIRST.txt`. It has three things to double-click: set up
+(once), check for updates, and install (each week with a free Apple account).
+
+It's made from [installer/](installer). In Debian, as root, then in PowerShell:
+
+```sh
+bash ios/installer/build/linux.sh linux.tar.gz
+cd ios && xtool dev build -c release --ipa
+```
+
+```powershell
+ios\installer\build\pack.ps1 <version> ios\xtool\YTMPhone.ipa linux.tar.gz <folder>
+```
+
+Attach both files to the release under the names they get: the installer looks for them there. It
+only offers an app with a higher release number than the one it has.
+
 ## Install it with xtool
 
 [xtool](https://github.com/xtool-org/xtool) builds iPhone apps, signs them with your Apple
@@ -120,7 +141,7 @@ git clone https://github.com/youssef1timoumi/reiners-music.git ~/reiners-music
 
    ```sh
    cd ~/reiners-music/ios
-   xtool dev run --usb
+   xtool dev run -c release --usb
    ```
 
 4. On the iPhone, turn on **Settings › Privacy & Security › Developer Mode**. It may show up only
@@ -135,7 +156,7 @@ again over the old one. Don't delete the app first: your downloads stay.
 
 ```sh
 cd ~/reiners-music && git pull
-cd ios && xtool dev run --usb
+cd ios && xtool dev run -c release --usb
 ```
 
 ### If it doesn't work

@@ -12,28 +12,53 @@ struct YTMPhoneApp: App {
                 .environmentObject(model)
                 .environmentObject(model.store)
                 .environmentObject(model.player)
-                .tint(.red)
+                .environmentObject(model.youtube)
+                .environmentObject(model.jam)
+                .tint(.gold)
                 .preferredColorScheme(.dark)
+                .onChange(of: model.tab, initial: true) { Freezes.shared.at("\(model.tab)") }
                 .onOpenURL { model.opened($0) }
                 // Also in the background while music plays, for the computer's buttons.
                 .task { await model.follow() }
-                .onChange(of: phase) { if phase == .active { model.cameBack() } }
+                .onChange(of: phase) {
+                    Freezes.shared.watch(active: phase == .active)
+                    if phase == .active { model.cameBack() }
+                    if phase == .background { model.leaving() }
+                }
         }
     }
 }
 
+enum Tab: Hashable { case home, library, search, downloads, settings }
+
 struct RootView: View {
     @EnvironmentObject var model: AppModel
     @State private var showPlayer = false
+    @State private var showJam = false
+    /// The small player's height, for the pages under it.
+    @State private var room: CGFloat = 0
+
+    init() {
+        let bar = UITabBarAppearance()
+        bar.configureWithOpaqueBackground()
+        bar.backgroundColor = UIColor(Color.page)
+        bar.shadowColor = .clear
+        for look in [bar.stackedLayoutAppearance, bar.inlineLayoutAppearance, bar.compactInlineLayoutAppearance] {
+            look.normal.iconColor = UIColor(white: 0.62, alpha: 1)
+            look.normal.titleTextAttributes = [.foregroundColor: UIColor(white: 0.62, alpha: 1), .font: UIFont.systemFont(ofSize: 10, weight: .medium)]
+            look.selected.iconColor = .white
+            look.selected.titleTextAttributes = [.foregroundColor: UIColor.white, .font: UIFont.systemFont(ofSize: 10, weight: .semibold)]
+        }
+        UITabBar.appearance().standardAppearance = bar
+        UITabBar.appearance().scrollEdgeAppearance = bar
+    }
 
     var body: some View {
-        TabView {
-            page(LibraryView()).tabItem { Label("Library", systemImage: "music.note.list") }
-            page(SearchView()).tabItem { Label("Search", systemImage: "magnifyingglass") }
-            page(DownloadsView()).tabItem { Label("Downloads", systemImage: "arrow.down.circle") }
-            page(ComputerView()).tabItem { Label("Devices", systemImage: "laptopcomputer.and.iphone") }
+        ZStack {
+            HiddenBrowser()
+            tabs
         }
-        .sheet(isPresented: $showPlayer) { PlayerView().problems(model, shown: showPlayer) }
+        .sheet(isPresented: $showPlayer) { PlayerView() }
         .alert(model.offered?.isServer == true ? "Link with this server?" : "Link with this computer?", isPresented: offering, presenting: model.offered) { link in
             Button("Link") { model.accept(link) }
             Button("Cancel", role: .cancel) {}
@@ -42,26 +67,27 @@ struct RootView: View {
                  ? "Only link if someone you trust gave you this code for their Reiner's Music server (\(link.hosts.first ?? ""))."
                  : "Only link if you just scanned this code from Reiner's Music on your own computer (\(link.hosts.first ?? "")).")
         }
-        .problems(model, shown: !showPlayer)
+        .asksToJoin(model.jam) { showPlayer = false; showJam = true }
+        .sheet(isPresented: $showJam) { JamView() }
+        .problems(root: true)
         .addsToPlaylists(model, shown: !showPlayer)
-        // What was just put in the queue, for a moment.
-        .overlay(alignment: .top) {
-            if let text = model.added {
-                Label(text, systemImage: "text.badge.checkmark")
-                    .font(.footnote.weight(.semibold))
-                    .lineLimit(1)
-                    .padding(.horizontal, 14).padding(.vertical, 9)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .padding(.top, 6)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .accessibilityAddTraits(.isStaticText)
-            }
-        }
-        .animation(.spring(duration: 0.3), value: model.added)
+        .asksHowToGet(model, shown: !showPlayer)
+        .toasts()
         .task(id: model.added) {
             guard model.added != nil else { return }
-            try? await Task.sleep(for: .seconds(2))
-            model.added = nil
+            try? await Task.sleep(for: .seconds(2.5))
+            if !Task.isCancelled { model.added = nil }
+        }
+    }
+
+    private var tabs: some View {
+        TabView(selection: $model.tab) {
+            page(HomeView()).tabItem { Label("Home", systemImage: "house") }.tag(Tab.home)
+            page(LibraryView()).tabItem { Label("Library", systemImage: "square.stack") }.tag(Tab.library)
+            // In the middle, where a thumb finds it.
+            page(SearchView()).tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(Tab.search)
+            page(DownloadsView()).tabItem { Label("Downloads", systemImage: "arrow.down.circle") }.tag(Tab.downloads)
+            page(SettingsView()).tabItem { Label("Settings", systemImage: "gearshape") }.tag(Tab.settings)
         }
     }
 
@@ -70,20 +96,13 @@ struct RootView: View {
     }
 
     private func page(_ content: some View) -> some View {
-        NavigationStack { content }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if model.current != nil { MiniPlayer { showPlayer = true } }
+        NavigationStack { content.toolbarBackground(Color.page, for: .navigationBar) }
+            .environment(\.playerRoom, model.current == nil ? 0 : room)
+            .overlay(alignment: .bottom) {
+                if model.current != nil {
+                    MiniPlayer { showPlayer = true }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room = $0 }
+                }
             }
-    }
-}
-
-extension View {
-    /// What went wrong, on whichever screen is in front.
-    func problems(_ model: AppModel, shown: Bool) -> some View {
-        alert("Something went wrong", isPresented: Binding(get: { shown && model.error != nil }, set: { if !$0 { model.error = nil } })) {
-            Button("OK") {}
-        } message: {
-            Text(model.error ?? "")
-        }
     }
 }

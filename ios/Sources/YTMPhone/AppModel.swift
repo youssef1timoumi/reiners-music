@@ -1,6 +1,7 @@
 import CryptoKit
 import LinkCore
 import MediaPlayer
+import Network
 import SwiftUI
 
 enum Output { case phone, computer }
@@ -11,7 +12,15 @@ final class AppModel: ObservableObject {
     @Published private(set) var link: PairLink?
     /// A code just scanned, waiting for a yes.
     @Published var offered: PairLink?
-    @Published private(set) var pc: PCState?
+    /// Told to the screen when it changes; not for its position alone, which goes on with
+    /// each answer and is read as time passes.
+    private(set) var pc: PCState? {
+        willSet {
+            var new = newValue
+            if let pc { new?.position_ms = pc.position_ms }
+            if new != pc { objectWillChange.send() }
+        }
+    }
     @Published private(set) var connected = false
     @Published private(set) var output: Output = .phone
     @Published private(set) var queue: [Song] = [] { didSet { saveQueue() } }
@@ -24,17 +33,52 @@ final class AppModel: ObservableObject {
     @Published var adding: Adding?
     /// Goes up with each change made to playlists here: what shows them loads again.
     @Published var listsChanged = 0
+    /// The name and picture shown for you, chosen on this iPhone (Profile.swift).
+    @Published var profileName = UserDefaults.standard.string(forKey: "profile name") ?? "" {
+        didSet { UserDefaults.standard.set(profileName, forKey: "profile name") }
+    }
+    @Published var profilePhoto: Data? = AppModel.savedPhoto() { didSet { AppModel.savePhoto(profilePhoto) } }
+    /// Playlist changes made with the computer off, done there once it's back (PlaylistViews.swift).
+    @Published var pendingEdits: [PendingEdit] = PendingEdit.saved() { didSet { PendingEdit.save(pendingEdits) } }
+    var sendingEdits = false
+    @Published var tab = Tab.home
     @Published var shuffle = false
+    /// How many sheets are up, for the one on top to say what went wrong (`problems`).
+    @Published var sheets = 0
     @Published var repeatOne = false
 
     let player = Player()
     let store = SongStore()
+    /// Listening together (JamModel.swift).
+    private(set) lazy var jam = JamModel(self)
+    /// Your YouTube Music sign-in on this iPhone, and YouTube Music asked with it: Home,
+    /// Search and downloads need no computer and no server.
+    let youtube: YouTubeAccount
+    let phone: YouTube
+    /// Whether this iPhone has a connection at all.
+    @Published private(set) var net = true
+    private let watcher = NWPathMonitor()
+    /// A song that has to be downloaded before it plays: how is being asked.
+    @Published var asking: PlayAsk?
+    /// The song being got to play right after.
+    @Published private(set) var getting: Song?
+    /// Whether the computer and the server have been looked for since the app opened.
+    private var lookedOnce = false
 
     private(set) var computer: PCClient?
     /// A server of the owner's (`reiners-music --serve`): with the computer out of reach,
     /// search, lists, downloads and lyrics come from it.
     @Published private(set) var serverLink: PairLink?
+    /// Nil with the server switched off here (`useServer`), though this iPhone is linked with it.
     private(set) var server: PCClient?
+    /// The server at rest: nothing is asked of it or told to it, and the link stays.
+    @Published var useServer = UserDefaults.standard.object(forKey: "use server") as? Bool ?? true {
+        didSet {
+            guard useServer != oldValue else { return }
+            UserDefaults.standard.set(useServer, forKey: "use server")
+            switchServer()
+        }
+    }
     /// Whether the server answered last time it was asked.
     @Published private(set) var serverUp = false
     /// When `pc` came, to move its position along between answers.
@@ -53,47 +97,109 @@ final class AppModel: ObservableObject {
     private let name = UIDevice.current.name
 
     init() {
+        let youtube = YouTubeAccount()
+        self.youtube = youtube
+        phone = YouTube { endpoint, body in try await youtube.answer(endpoint, body) }
         // The queue as it was when the app closed: it plays again from there with Play.
-        if let data = try? Data(contentsOf: Self.queueFile), let saved = try? JSONDecoder().decode(SavedQueue.self, from: data) {
+        if let saved: SavedQueue = Disk.shared.read(Self.queueFile) {
             queue = saved.songs
             index = saved.index.flatMap { saved.songs.indices.contains($0) ? $0 : nil }
         }
         link = Keychain.load()
         computer = link.map { PCClient(link: $0, name: name) }
         serverLink = Keychain.load(.server)
-        server = serverLink.map { PCClient(link: $0, name: name) }
+        server = useServer ? serverLink.map { PCClient(link: $0, name: name) } : nil
         player.onFinished = { [weak self] in self?.finished() }
         player.onChange = { [weak self] in self?.showOnLockScreen() }
+        player.onHeld = { [weak self] held in
+            guard let self, self.jam.guest else { return }
+            self.pausedHere = held
+            if !held { self.jam.follow() }
+        }
         takeCommands()
-        if let data = UserDefaults.standard.data(forKey: "account"), let saved = try? JSONDecoder().decode(AccountInfo.self, from: data), server != nil {
+        if let data = UserDefaults.standard.data(forKey: "account"), let saved = try? JSONDecoder().decode(AccountInfo.self, from: data), serverLink != nil {
             account = saved
             startAccount()
         }
+        watcher.pathUpdateHandler = { [weak self] path in
+            let up = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                guard let self, self.net != up else { return }
+                self.net = up
+                self.resumedAt = nil
+                if up { self.youtube.netCameBack() }
+            }
+        }
+        watcher.start(queue: .main)
     }
 
     // MARK: Link
 
     func opened(_ url: URL) {
-        if let link = PairLink(url.absoluteString) {
+        if url.scheme == "reinersmusic", url.host == "jam", let code = Jam.code(in: url.lastPathComponent) {
+            // A web page can open such a link: asked before joining.
+            if code != jam.code { jam.invited = code }
+        } else if let link = PairLink(url.absoluteString) {
             offered = link
         } else {
             error = "That code isn't from Reiner's Music on your network."
         }
     }
 
-    /// Linked to a computer or a server: there's somewhere to get songs from.
-    var linked: Bool { link != nil || serverLink != nil }
-    /// Songs can be had now: from the computer, or else the server.
+    /// Whether a song plays straight away without being here: from the computer, or the server.
     var online: Bool { connected || serverUp }
-    /// Where songs, lists and lyrics come from: the computer when it's there, else the server.
-    var source: PCClient? { connected ? computer : (serverUp ? server : nil) ?? computer ?? server }
+    /// Whether any song can be started: in a jam, one that isn't here is got for one time.
+    private var playsAny: Bool { online || (jam.active && net) }
+    /// Where those come from.
+    private var direct: FirstOf? {
+        let from: [any MusicSource] = [connected ? computer : nil, serverUp ? server : nil].compactMap { $0 }
+        return from.isEmpty ? nil : FirstOf(from)
+    }
+    /// Where downloads come from: this iPhone gets them itself, which is quickest, and the
+    /// computer or the server stands in for a song it can't get.
+    private var getter: FirstOf { FirstOf([phone] + (direct?.sources ?? [])) }
+    /// Where pages come from with the computer away: YouTube Music itself, or the server
+    /// first when nobody's signed in here.
+    private var pages: FirstOf {
+        guard serverUp, let server else { return FirstOf([phone]) }
+        return FirstOf(youtube.signedIn ? [phone, server] : [server, phone])
+    }
+
+    /// Home, search, lists and lyrics. The computer's answer (signed in as you) is the one
+    /// wanted, but one that's gone quiet doesn't hold things up: the others are asked too if
+    /// it hasn't answered in a moment, and the first answer wins.
+    func fetch<T: Sendable>(_ work: @escaping @Sendable (any MusicSource) async throws -> T) async throws -> T {
+        let pages = pages
+        guard connected, Date().timeIntervalSince(heardAt) < 10, let computer else { return try await pages.any(work) }
+        return try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await work(computer) }
+            group.addTask {
+                try await Task.sleep(for: .milliseconds(1500))
+                return try await pages.any(work)
+            }
+            var first: Error?
+            while let answer = await group.nextResult() {
+                switch answer {
+                case .success(let value):
+                    group.cancelAll()
+                    return value
+                case .failure(let problem):
+                    if Task.isCancelled { throw CancellationError() }
+                    first = first ?? problem
+                }
+            }
+            throw first ?? LinkError.notFound
+        }
+    }
+
+    /// Plays Discord's playlists for this iPhone (see `DiscordModel`).
+    let discord = DiscordModel()
 
     func accept(_ new: PairLink) {
         if new.isServer {
             serverLink = new
             Keychain.save(new, as: .server)
-            server = PCClient(link: new, name: name)
-            Task { await checkServer() }
+            if useServer { switchServer() } else { useServer = true }
             return
         }
         link = new
@@ -113,6 +219,17 @@ final class AppModel: ObservableObject {
         handoff = nil
         outputs = nil
         Keychain.save(nil)
+    }
+
+    /// The server's client made, or let go of, as `useServer` says.
+    private func switchServer() {
+        inboxTask?.cancel()
+        server = useServer ? serverLink.map { PCClient(link: $0, name: name) } : nil
+        serverUp = false
+        devices = []
+        accountAskedAt = nil
+        startAccount()
+        Task { await checkServer() }
     }
 
     func unlinkServer() {
@@ -213,7 +330,8 @@ final class AppModel: ObservableObject {
     }
 
     func signOut() {
-        let server = server
+        // Told even with the server switched off here: it's what signing out is.
+        let server = server ?? serverLink.map { PCClient(link: $0, name: name) }
         Task { try? await server?.signOut() }
         unlinkServer()
     }
@@ -255,7 +373,8 @@ final class AppModel: ObservableObject {
         let song = here ? current : nil
         try? await server.presence(DeviceNow(id: song?.id, title: song?.title, artist: song?.artist, playing: here && player.playing, position_ms: here ? player.position * 1000 : nil))
         do {
-            devices = try await server.devices().devices.filter { !$0.me }
+            let new = try await server.devices().devices.filter { !$0.me }
+            if new != devices { devices = new }
         } catch LinkError.unlinked {
             unlinkServer()
             error = "This iPhone was signed out of your Reiner's Music account."
@@ -279,6 +398,7 @@ final class AppModel: ObservableObject {
 
     /// Music another device handed over: it goes on here, from where it was.
     private func playHere(_ songs: [Song], at i: Int, seconds: Double) {
+        if jam.guest { jam.leave() }
         if output == .computer, connected { tell(.pause) }
         ask += 1
         let this = ask
@@ -288,7 +408,7 @@ final class AppModel: ObservableObject {
         loading = true
         Task {
             do {
-                let url = try await store.fetch(songs[i], from: source)
+                let url = try await store.fetch(songs[i], from: direct ?? getter)
                 guard this == ask else { return }
                 loading = false
                 try player.play(url, at: seconds)
@@ -302,7 +422,7 @@ final class AppModel: ObservableObject {
 
     /// What plays (here, or on the computer from here) goes on on another device of the account.
     func playOn(_ device: AccountDevice) {
-        guard let server else { return }
+        guard let server, staysHere() else { return }
         let songs = shownQueue
         guard let index = shownIndex, songs.indices.contains(index) else {
             error = "Play something first, then send it to another device."
@@ -331,12 +451,12 @@ final class AppModel: ObservableObject {
         guard let server else { return }
         serverAskedAt = Date()
         do {
-            _ = try await server.state()
-            serverUp = true
-            if !connected, store.hasLeft { resumeDownloads() }
+            try await server.reachable()
+            // It may have been switched off or unlinked meanwhile.
+            if self.server === server, !serverUp { serverUp = true }
         } catch is CancellationError {
         } catch {
-            serverUp = false
+            if self.server === server, serverUp { serverUp = false }
         }
     }
 
@@ -344,7 +464,10 @@ final class AppModel: ObservableObject {
     func follow() async {
         while !Task.isCancelled {
             await refresh()
+            lookedOnce = true
             await syncAccount()
+            // Downloads left when the app closed, or when the connection went.
+            if store.hasLeft, net || online { resumeDownloads() }
             // On its own: a long playlist mustn't hold up the rest.
             Task { await checkLists() }
             // Often enough for the computer's "Play on" to be quick to answer.
@@ -362,15 +485,17 @@ final class AppModel: ObservableObject {
     /// Songs added to a downloaded playlist, here or anywhere else, download by themselves:
     /// looked for when the app opens and every 5 minutes after.
     private func checkLists() async {
-        guard online, let from = source, !checkingLists, store.resyncing == nil,
+        guard net || connected, !checkingLists, store.resyncing == nil,
               listsCheckedAt.map({ Date().timeIntervalSince($0) > 300 }) ?? true else { return }
         checkingLists = true
         defer { checkingLists = false }
         listsCheckedAt = Date()
         var new: [Song] = []
-        // An album doesn't change. One that can't be had now is looked at next time.
-        for list in store.lists where list.card.kind != "album" {
-            guard let songs = try? await from.list(list.card).songs else { continue }
+        // An album doesn't change, and YouTube's own mixes change all the time: those stay as
+        // downloaded. One that can't be had now is looked at next time.
+        for list in store.lists where list.card.kind != "album" && !list.card.changesByItself && !waits(list.id) {
+            let card = list.card
+            guard let songs = try? await fetch({ try await $0.list(card) }).songs else { continue }
             new += store.gained(list.id, now: songs)
         }
         guard !new.isEmpty else { return }
@@ -390,13 +515,12 @@ final class AppModel: ObservableObject {
             let state = try await computer.state()
             pc = state
             heardAt = Date()
-            connected = true
+            if !connected { connected = true }
             misses = 0
+            if !pendingEdits.isEmpty, !sendingEdits { Task { await sendEdits() } }
             if server != nil, serverAskedAt.map({ Date().timeIntervalSince($0) > 30 }) ?? true {
                 Task { await checkServer() }
             }
-            // Downloads left when the app closed, or when the computer went away.
-            if store.hasLeft { resumeDownloads() }
             // Opened while the computer plays and nothing plays here: that's what's shown.
             if !heardOnce {
                 heardOnce = true
@@ -404,7 +528,7 @@ final class AppModel: ObservableObject {
             }
             // Sent here from the computer's "Play on".
             if let count = state.handoff {
-                if let before = handoff, count > before, !loading { takeFromComputer(play: true) }
+                if let before = handoff, count > before, !loading, !jam.active { takeFromComputer(play: true) }
                 handoff = count
             }
             // The computer's buttons, for the music here.
@@ -417,7 +541,7 @@ final class AppModel: ObservableObject {
             return
         } catch let problem {
             let was = connected
-            connected = false
+            if connected { connected = false }
             // Out of reach, what's played is played here: downloads still play.
             misses += 1
             if output == .computer, misses >= 3 { output = .phone }
@@ -461,8 +585,14 @@ final class AppModel: ObservableObject {
     var shownQueue: [Song] { output == .phone ? queue : pc?.queue ?? [] }
     var shownIndex: Int? { output == .phone ? index : pc?.index }
 
-    func play(_ songs: [Song], at i: Int) {
+    /// Plays `songs` from the one at `i`. `whole`, when a list's Play was pressed rather than
+    /// one of its songs; `card` is the list, to keep it as one if it's downloaded.
+    func play(_ songs: [Song], at i: Int, whole: Bool = false, card: ListCard? = nil) {
         guard songs.indices.contains(i) else { return }
+        if jam.guest {
+            if whole, songs.count > 1 { return added = "In a jam, add songs one at a time" }
+            return jam.ask(songs[i].id == current?.id ? .toggle : .add(songs[i], jam.sound))
+        }
         if output == .computer, connected {
             // A long list goes as far as it'll be heard.
             let first = max(0, i - 20)
@@ -471,15 +601,12 @@ final class AppModel: ObservableObject {
             return
         }
         // Without the computer or the server, only what's on the phone can play.
-        if !online {
+        guard playsAny else {
             let here = songs.enumerated().filter { store.isHere($0.element) }
-            guard let at = here.firstIndex(where: { $0.offset >= i }) ?? here.indices.last else {
-                error = "This song isn't downloaded. Connect to your computer to play it, or download it first."
-                return
+            guard let at = here.firstIndex(where: { whole || $0.offset == i }) else {
+                return offer(songs, at: i, whole: whole, card: card)
             }
-            if here[at].offset != i {
-                error = "This song isn't downloaded. Playing the next one that is."
-            }
+            if whole, here.count < songs.count { added = "Playing the \(here.count) on this iPhone" }
             output = .phone
             queue = here.map(\.element)
             start(at)
@@ -490,14 +617,92 @@ final class AppModel: ObservableObject {
         start(i)
     }
 
+    // MARK: Songs that aren't here
+
+    /// A song (or a whole list) that has to be downloaded before it plays.
+    struct PlayAsk: Identifiable {
+        let id = UUID()
+        let songs: [Song]
+        let index: Int
+        let whole: Bool
+        let card: ListCard?
+        var song: Song { songs[index] }
+    }
+
+    private func offer(_ songs: [Song], at i: Int, whole: Bool = false, card: ListCard? = nil) {
+        guard net else {
+            error = whole ? "You're offline, and none of these songs are on this iPhone." : "You're offline, and this song isn't on this iPhone."
+            return
+        }
+        let new = PlayAsk(songs: songs, index: i, whole: whole && songs.count > 1, card: card)
+        guard !lookedOnce, link != nil || server != nil else { return asking = new }
+        // Just opened: the computer or the server may be about to answer.
+        Task {
+            for _ in 0 ..< 40 where !lookedOnce { try? await Task.sleep(for: .milliseconds(100)) }
+            if online { play(songs, at: i, whole: whole, card: card) } else { asking = new }
+        }
+    }
+
+    /// Why it can't just play.
+    var whyNotDirect: String {
+        let computer = link == nil ? "No computer is linked" : "\(pc?.computer ?? "Your computer") isn't open"
+        let server = serverLink == nil ? "the server is a Premium feature" : useServer ? "the server doesn't answer" : "the server is switched off in Settings"
+        return "\(computer), and \(server)."
+    }
+
+    /// Gets the song asked about, then plays it: kept, or for this time only.
+    func get(_ asked: PlayAsk, keep: Bool) {
+        asking = nil
+        ask += 1
+        let this = ask
+        getting = asked.song
+        Task {
+            defer { if this == ask { getting = nil } }
+            do {
+                if keep {
+                    try await store.keepNow(asked.song, from: getter)
+                } else {
+                    try await store.getOnce(asked.song, from: getter)
+                }
+                guard this == ask else { return }
+                let here = asked.songs.enumerated().filter { store.isHere($0.element) }
+                guard let at = here.firstIndex(where: { $0.offset == asked.index }) else { return }
+                output = .phone
+                queue = here.map(\.element)
+                start(at)
+                if !keep { added = "Plays once, then it's removed" }
+            } catch is CancellationError {
+            } catch {
+                if this == ask { self.error = "\(asked.song.title) didn't download: \(error.localizedDescription)" }
+            }
+        }
+    }
+
+    /// Every song asked about, kept; the first plays once it's here.
+    func getAll(_ asked: PlayAsk) {
+        if let card = asked.card { store.keepList(card, songs: asked.songs) }
+        get(asked, keep: true)
+        download(asked.songs.enumerated().filter { $0.offset != asked.index }.map(\.element))
+    }
+
+    /// Songs that can go in the queue: with nothing to play straight from, those here.
+    private func queueable(_ songs: [Song]) -> [Song] {
+        let songs = songs.filter { !$0.id.isEmpty }
+        guard output == .phone, !playsAny else { return songs }
+        let here = songs.filter(store.isHere)
+        if here.isEmpty, !songs.isEmpty { error = "Download \(songs.count == 1 ? "this song" : "these songs") first, then add to the queue." }
+        return here
+    }
+
     // MARK: Queue
 
     /// Whether the queue here can be changed: the computer's is changed on the computer.
-    var queueEditable: Bool { output == .phone }
+    var queueEditable: Bool { output == .phone && !jam.guest }
 
     /// Right after the song playing now, in their order.
     func playNext(_ songs: [Song]) {
-        let songs = songs.filter { !$0.id.isEmpty }
+        if jam.guest { return addToRoom(songs) { .next($0, jam.sound) } }
+        let songs = queueable(songs)
         guard !songs.isEmpty else { return }
         guard queueEditable, let index, !queue.isEmpty else { return play(songs, at: 0) }
         queue.insert(contentsOf: songs, at: index + 1)
@@ -506,7 +711,8 @@ final class AppModel: ObservableObject {
 
     /// At the end of the queue.
     func addToQueue(_ songs: [Song]) {
-        let songs = songs.filter { !$0.id.isEmpty }
+        if jam.guest { return addToRoom(songs) { .add($0, jam.sound) } }
+        let songs = queueable(songs)
         guard !songs.isEmpty else { return }
         guard queueEditable, index != nil, !queue.isEmpty else { return play(songs, at: 0) }
         queue.append(contentsOf: songs)
@@ -548,16 +754,17 @@ final class AppModel: ObservableObject {
     private func saveQueue() {
         // The computer's queue isn't this one: only the phone's is kept.
         let saved = SavedQueue(songs: Array(queue.prefix(2000)), index: index)
-        if let data = try? JSONEncoder().encode(saved) { try? data.write(to: Self.queueFile, options: .atomic) }
+        Disk.shared.write(saved, to: Self.queueFile)
     }
 
-    func playShuffled(_ songs: [Song]) {
+    func playShuffled(_ songs: [Song], card: ListCard? = nil) {
         guard !songs.isEmpty else { return }
         shuffle = true
-        play(songs.shuffled(), at: 0)
+        play(songs.shuffled(), at: 0, whole: true, card: card)
     }
 
     func toggle() {
+        if jam.guest { return toggleInRoom() }
         if output == .computer { return tell(.toggle) }
         if player.playing {
             player.pause()
@@ -569,56 +776,85 @@ final class AppModel: ObservableObject {
     }
 
     func next() {
+        if jam.guest { return jam.ask(.skip) }
         if output == .computer { return tell(.next) }
-        if let i = following() { start(i) }
+        if let i = following() { start(i, asks: false) }
     }
 
     func previous() {
+        if jam.guest { return jam.ask(.prev) }
         if output == .computer { return tell(.prev) }
         guard let index else { return }
         if player.position > 3 || index == 0 { player.seek(0) } else { start(index - 1) }
     }
 
     func seek(_ seconds: Double) {
+        if jam.guest { return jam.ask(.seek(seconds)) }
         if output == .computer { tell(.seek(seconds)) } else { player.seek(seconds) }
     }
 
     func jump(_ i: Int) {
+        if jam.guest { return jam.ask(.jump(i)) }
         if output == .computer { tell(.jump(i + (pc?.offset ?? 0))) } else { start(i) }
     }
 
     private func following() -> Int? {
         guard let index else { return nil }
-        if shuffle, queue.count > 1 { return queue.indices.filter { $0 != index }.randomElement() }
+        if shuffle, !jam.active, queue.count > 1 { return queue.indices.filter { $0 != index && (playsAny || store.isHere(queue[$0])) }.randomElement() }
         return queue.indices.contains(index + 1) ? index + 1 : nil
     }
 
     private func finished() {
+        if jam.guest {
+            // Straight on: a silence while the host's word comes could put the app to sleep.
+            guard let index, queue.indices.contains(index + 1) else { return player.stop() }
+            jam.ended(queue[index].id)
+            return start(index + 1)
+        }
         if repeatOne, let index { return start(index) }
         if let i = following() {
-            start(i)
+            start(i, asks: false)
         } else {
             player.stop()
+            store.endOnce()
             showOnLockScreen()
         }
     }
 
-    private func start(_ i: Int) {
+    /// `asks`: a song that isn't here and can't be had asks how to get it; else it's skipped.
+    private func start(_ i: Int, asks: Bool = true) {
         guard queue.indices.contains(i) else { return }
+        let song = queue[i]
+        if !playsAny, !store.isHere(song) {
+            if asks { return offer(queue, at: i) }
+            if let next = queue.indices.first(where: { $0 > i && store.isHere(queue[$0]) }) { return start(next) }
+            player.stop()
+            store.endOnce()
+            showOnLockScreen()
+            return
+        }
         index = i
         ask += 1
+        getting = nil
         let this = ask
-        let song = queue[i]
         let after = shuffle || !queue.indices.contains(i + 1) ? nil : queue[i + 1]
         loading = true
         player.stop()
+        store.endOnce(except: song.id)
+        jam.hear()
         showOnLockScreen()
+        let from = direct
+        let any = jam.active
         Task {
             do {
-                let url = try await store.fetch(song, from: source)
+                let url = try await url(of: song, from: from, any: any)
                 guard this == ask else { return }
                 loading = false
-                try player.play(url)
+                if let host = jam.place(in: song.id) {
+                    try player.play(url, at: host.position(), paused: !host.playing || pausedHere)
+                } else {
+                    try player.play(url)
+                }
             } catch {
                 guard this == ask else { return }
                 loading = false
@@ -626,8 +862,110 @@ final class AppModel: ObservableObject {
                 return
             }
             // The one after, ready: in the background iOS allows no silence to fetch it in.
-            if let after { _ = try? await store.fetch(after, from: source) }
+            if let after, from != nil || any { _ = try? await url(of: after, from: from, any: any) }
         }
+    }
+
+    /// `any`: in a jam, one that isn't here and can't come from the computer or the server is
+    /// got by this iPhone for one time.
+    private func url(of song: Song, from: FirstOf?, any: Bool) async throws -> URL {
+        if any, from == nil, !store.isHere(song) { try await store.getOnce(song, from: getter) }
+        return try await store.fetch(song, from: from)
+    }
+
+    // MARK: Jam
+
+    /// The room's music plays here: nothing else, and nowhere else.
+    func joinedJam(hosting: Bool) {
+        if output == .computer {
+            tell(.pause)
+            output = .phone
+        }
+        asking = nil
+        pausedHere = false
+        if hosting {
+            // The room sees one order: what was to come by chance is put in one.
+            if shuffle, let index { queue = Array(queue[...index]) + queue[(index + 1)...].shuffled() }
+        } else {
+            ask += 1
+            loading = false
+            player.stop()
+        }
+        (shuffle, repeatOne) = (false, false)
+    }
+
+    /// Paused on this iPhone only, as a guest: the jam goes on without it.
+    private var pausedHere = false
+
+    /// A guest who may not pause the jam pauses it here.
+    private func toggleInRoom() {
+        if pausedHere {
+            pausedHere = false
+            jam.follow()
+        } else if jam.control {
+            jam.ask(.toggle)
+        } else if player.playing {
+            pausedHere = true
+            player.pause()
+            added = "Paused here. The jam goes on"
+        }
+    }
+
+    private func addToRoom(_ songs: [Song], _ how: (Song) -> JamCommand) {
+        guard songs.count == 1, let song = songs.first, !song.id.isEmpty else { return added = "In a jam, add songs one at a time" }
+        jam.ask(how(song))
+    }
+
+    /// The host's queue, as a guest; what plays follows (`followRoom`).
+    func setRoomQueue(_ songs: [Song], index i: Int) {
+        let playing = current?.id
+        queue = songs
+        index = songs.isEmpty ? nil : i
+        if songs.isEmpty {
+            ask += 1
+            loading = false
+            player.stop()
+            store.endOnce()
+        } else if !pausedHere, let playing, loading || player.isLoaded, songs[i].id != playing {
+            // Still on the one before till it's followed.
+            if let was = songs.firstIndex(where: { $0.id == playing }) { index = was } else { start(i) }
+        }
+    }
+
+    /// Someone's song, as the host.
+    func putInRoom(_ song: Song, at place: Int) {
+        guard index != nil, !queue.isEmpty else {
+            queue = [song]
+            return start(0)
+        }
+        queue.insert(song, at: min(max(place, 0), queue.count))
+    }
+
+    /// As a guest: the host's song, where the host is in it.
+    func followRoom(_ tick: JamTick) {
+        guard let i = index.flatMap({ queue.indices.contains($0) && queue[$0].id == tick.vid ? $0 : nil }) ?? queue.firstIndex(where: { $0.id == tick.vid }) else { return }
+        guard !pausedHere else {
+            if index != i {
+                player.stop()
+                index = i
+                showOnLockScreen()
+            }
+            return
+        }
+        // On its way: it starts from where the host is by then.
+        if loading, index == i { return }
+        guard index == i, player.isLoaded else { return start(i) }
+        do {
+            if tick.playing, !player.playing { try player.resume() } else if !tick.playing, player.playing { player.pause() }
+        } catch { self.error = error.localizedDescription }
+        // Close enough isn't heard; a jump is.
+        if abs(player.position - tick.position()) > 0.35 { player.seek(tick.position()) }
+    }
+
+    /// Whether the music may go to another device: a jam's stays on this iPhone.
+    private func staysHere() -> Bool {
+        if jam.active { error = "You're in a jam. Leave it to play on another device." }
+        return !jam.active
     }
 
     // MARK: Moving the music
@@ -636,7 +974,7 @@ final class AppModel: ObservableObject {
     var computerPlaying: Bool { connected && pc?.playing == true && pc?.current != nil }
 
     func move(to new: Output) {
-        guard moving == nil else { return }
+        guard moving == nil, new == .phone && output == .phone || staysHere() else { return }
         switch new {
         // Here already, but the computer plays: it's taken from there.
         case .phone where output == .phone && !computerPlaying: return
@@ -656,6 +994,7 @@ final class AppModel: ObservableObject {
         case "give": move(to: .computer)
         // It plays there already: the computer didn't wait for an answer.
         case "release":
+            jam.leave()
             ask += 1
             loading = false
             player.stop()
@@ -671,12 +1010,12 @@ final class AppModel: ObservableObject {
     /// Asked while the picker is open: speakers turn up as they answer.
     func loadOutputs() async {
         guard connected, let computer, let new = try? await computer.outputs() else { return }
-        outputs = new
+        if new != outputs { outputs = new }
     }
 
     /// The computer plays on `out`; what plays here goes on there.
     func playOnComputer(_ out: Outputs.Output) {
-        guard let computer, moving == nil else { return }
+        guard let computer, moving == nil, staysHere() else { return }
         outputs?.current = out.id
         Task {
             do {
@@ -711,7 +1050,7 @@ final class AppModel: ObservableObject {
             defer { if this == ask { moving = nil } }
             do {
                 // Fetched before the computer stops, so there's no long silence.
-                let url = try await store.fetch(song, from: source)
+                let url = try await store.fetch(song, from: direct)
                 let now = try await computer.state()
                 try await computer.send(.pause)
                 guard this == ask else { return }
@@ -792,29 +1131,53 @@ final class AppModel: ObservableObject {
         download(songs)
     }
 
+    /// When downloads were last taken up again: not over and over while nothing answers.
+    private var resumedAt: Date?
+
     private func resumeDownloads() {
-        store.resume(from: source) { [weak self] song, problem in
+        if let at = resumedAt, Date().timeIntervalSince(at) < 10 { return }
+        resumedAt = Date()
+        store.resume(from: getter) { [weak self] song, problem in
             self?.error = "\(song.title) didn't download: \(problem.localizedDescription)"
+        }
+    }
+
+    /// Off screen: iOS gives downloads under way about half a minute more.
+    func leaving() {
+        Disk.shared.flush()
+        guard store.hasLeft || !store.downloading.isEmpty else { return }
+        var task = UIBackgroundTaskIdentifier.invalid
+        let end = { @MainActor in
+            guard task != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(task)
+            task = .invalid
+        }
+        task = UIApplication.shared.beginBackgroundTask { MainActor.assumeIsolated { end() } }
+        Task {
+            while task != .invalid, store.hasLeft || !store.downloading.isEmpty { try? await Task.sleep(for: .seconds(1)) }
+            end()
         }
     }
 
     /// Downloads looked over and set right: see `SongStore.resync`.
     func resync() async {
-        guard let from = source, online else {
-            error = "Resync needs your computer or your server: open Reiner's Music on it, on the same Wi-Fi or Tailscale."
+        guard net || online else {
+            error = "You're offline. Resync needs a connection."
             return
         }
-        await store.resync(from: from) { [weak self] song, problem in
+        // Lists from where they're yours; the songs from this iPhone.
+        let lists: [any MusicSource] = (connected ? [computer].compactMap { $0 } : []) + pages.sources
+        await store.resync(from: FirstOf(lists), getter: getter) { [weak self] song, problem in
             self?.error = "\(song.title) didn't download: \(problem.localizedDescription)"
         }
     }
 
     func download(_ songs: [Song]) {
-        guard let from = source else {
-            error = LinkError.notFound.localizedDescription
+        guard net || online else {
+            error = "You're offline. Downloads need a connection."
             return
         }
-        store.download(songs, from: from) { [weak self] song, problem in
+        store.download(songs, from: getter) { [weak self] song, problem in
             self?.error = "\(song.title) didn't download: \(problem.localizedDescription)"
         }
     }
@@ -830,9 +1193,13 @@ final class AppModel: ObservableObject {
             }
         }
         on(center.playCommand) { [weak self] in
-            if let self, !self.playing { self.toggle() }
+            guard let self, !self.playing else { return }
+            self.toggle()
         }
-        on(center.pauseCommand) { [weak self] in self?.player.pause() }
+        on(center.pauseCommand) { [weak self] in
+            guard let self else { return }
+            if self.jam.guest { if self.player.playing { self.toggle() } } else { self.player.pause() }
+        }
         on(center.togglePlayPauseCommand) { [weak self] in self?.toggle() }
         on(center.nextTrackCommand) { [weak self] in self?.next() }
         on(center.previousTrackCommand) { [weak self] in self?.previous() }
@@ -851,7 +1218,7 @@ final class AppModel: ObservableObject {
             MPMediaItemPropertyArtist: song.artist,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: player.position,
-            MPNowPlayingInfoPropertyPlaybackRate: player.playing ? Double(player.speed) : 0,
+            MPNowPlayingInfoPropertyPlaybackRate: player.playing ? player.heard.speed : 0,
         ]
         if let album = song.album { info[MPMediaItemPropertyAlbumTitle] = album }
         if let artwork, artwork.id == song.id {
@@ -865,7 +1232,7 @@ final class AppModel: ObservableObject {
     private func loadArtwork(_ song: Song) {
         guard let url = store.cover(song.id) ?? song.cover.flatMap({ URL(string: $0) }) else { return }
         Task {
-            guard let (data, _) = try? await URLSession.shared.data(from: url), let image = UIImage(data: data),
+            guard let image = await Pictures.shared.load(url, pixels: 1000),
                   current?.id == song.id, artwork?.id != song.id else { return }
             artwork = (song.id, Self.art(image))
             showOnLockScreen()

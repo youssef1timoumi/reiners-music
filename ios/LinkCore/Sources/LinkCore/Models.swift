@@ -1,5 +1,11 @@
 import Foundation
 
+/// A playlist sent to Discord from the computer or the server, as it says.
+public struct DiscordSending: Decodable, Sendable {
+    public var sending: Bool
+    public var error: String?
+}
+
 public struct Song: Codable, Hashable, Identifiable, Sendable {
     public var id: String
     public var title: String
@@ -91,12 +97,44 @@ public struct ListCard: Codable, Hashable, Identifiable, Sendable {
     }
 
     /// One songs can be added to, as far as its id tells (one saved from someone else has the same kind).
-    public var isOwnPlaylist: Bool { kind == "playlist" && id.hasPrefix("PL") }
+    /// One of yours: made in your account, or here and not yet there ("local-").
+    public var isOwnPlaylist: Bool { kind == "playlist" && (id.hasPrefix("PL") || id.hasPrefix("local-")) }
+
+    /// One YouTube Music makes and fills with other songs by itself (Replay Mix, Supermix,
+    /// its charts): downloaded, it stays as it was, or it would download without end.
+    public var changesByItself: Bool {
+        kind == "playlist" && (id.hasPrefix("VL") ? id.dropFirst(2) : id[...]).hasPrefix("RD")
+    }
+}
+
+/// One of Home's rows: albums and playlists ("Mixed for you", "New releases"), or songs.
+public struct HomeShelf: Codable, Hashable, Identifiable, Sendable {
+    public var title: String
+    public var lists: [ListCard]
+    public var songs: [Song]
+    public var id: String { title }
+
+    public init(title: String, lists: [ListCard], songs: [Song]) {
+        self.title = title
+        self.lists = lists
+        self.songs = songs
+    }
+}
+
+public struct Home: Codable, Equatable, Sendable {
+    public var shelves: [HomeShelf]
+
+    public init(shelves: [HomeShelf]) { self.shelves = shelves }
 }
 
 public struct Library: Codable, Equatable, Sendable {
     public var playlists: [ListCard]
     public var albums: [ListCard]
+
+    public init(playlists: [ListCard], albums: [ListCard]) {
+        self.playlists = playlists
+        self.albums = albums
+    }
 }
 
 public struct SongList: Codable, Equatable, Sendable {
