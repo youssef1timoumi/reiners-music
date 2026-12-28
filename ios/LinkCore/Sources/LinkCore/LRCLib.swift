@@ -13,6 +13,19 @@ enum LRCLib {
         return (bare.isEmpty ? title : bare, artist)
     }
 
+    /// The names to look it up by. A video's often "Artist - Title" on a channel that isn't
+    /// the artist's: then those two are tried as well.
+    static func tries(_ song: Song) -> [(title: String, artist: String)] {
+        let first = names(song)
+        var all = first.title.isEmpty || first.artist.isEmpty ? [] : [first]
+        if let dash = first.title.range(of: " - ") {
+            let artist = String(first.title[..<dash.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let title = String(first.title[dash.upperBound...]).trimmingCharacters(in: .whitespaces)
+            if !artist.isEmpty, !title.isEmpty { all.append((title, artist)) }
+        }
+        return all
+    }
+
     static func pick(_ data: Data, seconds: Int?) throws -> Lyrics {
         let hits = try JSON(data: data).list.filter { ($0["instrumental"].raw as? Bool) != true }
         func words(_ hit: JSON, _ key: String) -> String? {

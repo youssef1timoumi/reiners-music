@@ -46,6 +46,34 @@ import Testing
     #expect(LRCLib.names(Song(id: "", title: "Song (Remix)", artist: "A")) == ("Song (Remix)", "A"))
 }
 
+@Test func aVideosNamesAreTriedBothWays() {
+    let tries = LRCLib.tries(Song(id: "", title: "A - Song (Official Visualiser)", artist: "Some Channel"))
+    #expect(tries.map(\.title) == ["A - Song", "Song"] && tries.map(\.artist) == ["Some Channel", "A"])
+    #expect(LRCLib.tries(Song(id: "", title: "Song", artist: "A")).count == 1)
+}
+
+@Test func youTubesOwnLyrics() throws {
+    let next = #"{"contents":{"singleColumnMusicWatchNextResultsRenderer":{"tabbedRenderer":{"watchNextTabbedResultsRenderer":{"tabs":[{"tabRenderer":{"title":"Up next"}},{"tabRenderer":{"endpoint":{"browseEndpoint":{"browseId":"MPLYt_x"}}}}]}}}}}"#
+    #expect(YouTubeReader.lyricsPage(try JSON(data: Data(next.utf8))) == "MPLYt_x")
+    let page = #"{"contents":{"sectionListRenderer":{"contents":[{"musicDescriptionShelfRenderer":{"description":{"runs":[{"text":"one\r\n\r\ntwo"}]},"footer":{"runs":[{"text":"Source: LyricFind"}]}}}]}}}"#
+    let words = YouTubeReader.lyrics(try JSON(data: Data(page.utf8)))
+    #expect(words?.lines.map(\.text) == ["one", "two"] && words?.synced == false && words?.source == "LyricFind")
+    #expect(YouTubeReader.lyrics(try JSON(data: Data(#"{"contents":{"messageRenderer":{"text":{"runs":[{"text":"Lyrics not available"}]}}}}"#.utf8))) == nil)
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["YOUTUBE_LIVE"] != nil)) func lyricsForReal() async throws {
+    let youtube = Live.shared
+    #expect(try await youtube.ownLyrics("cX8NKrUYad8")?.lines.isEmpty == false)
+    #expect(try await youtube.ownLyrics("nPtHkvq6IOg") == nil)
+    for song in [Song(id: "ZjrZWIISlY8", title: "Souk", artist: "Samara"), Song(id: "Ymhx_ygBeAU", title: "Noss Ellil", artist: "A.L.A", duration: 197),
+                 Song(id: "cX8NKrUYad8", title: "Ya Lili", artist: "Balti & Hamouda"), Song(id: "4NRXx6U8ABQ", title: "Blinding Lights", artist: "The Weeknd", duration: 200)] {
+        let words = try await youtube.lyrics(song)
+        print("LIVE \(song.title): \(words.lines.count) lines, \(words.source ?? "-"), follows the song: \(words.synced == true)")
+        #expect(!words.lines.isEmpty)
+    }
+    #expect(try await youtube.lyrics(Song(id: "nPtHkvq6IOg", title: "freestyle EMP1RE", artist: "tuniso-canadien")).lines.isEmpty)
+}
+
 @Test func shelfTitlesHaveNoEmoji() {
     #expect(YouTubeReader.plain("New & Now \u{1F525}") == "New & Now")
     #expect(YouTubeReader.plain("Top 100 \u{2764}\u{FE0F} 2026") == "Top 100 2026")

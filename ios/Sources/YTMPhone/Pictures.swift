@@ -42,7 +42,8 @@ final class Pictures: @unchecked Sendable {
     }
 }
 
-/// The picture at `url`, or a note till it's here.
+/// The picture at `url`, or a note till it's here. It fills the room it's given: a wide one
+/// is cut, and never makes what's around it wider.
 struct Picture: View {
     let url: URL?
     let pixels: Int
@@ -54,14 +55,17 @@ struct Picture: View {
     }
 
     var body: some View {
-        ZStack {
-            if let image {
-                Image(uiImage: image).resizable().scaledToFill()
-            } else {
-                Rectangle().fill(.quaternary)
-                Image(systemName: "music.note").foregroundStyle(.secondary)
+        Color.clear
+            .overlay {
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFill()
+                } else {
+                    Rectangle().fill(.quaternary)
+                    Image(systemName: "music.note").foregroundStyle(.secondary)
+                }
             }
-        }
+            .clipped()
+            .contentShape(Rectangle())
         .task(id: url) {
             guard let url, got?.url != url, let image = await Pictures.shared.load(url, pixels: pixels), !Task.isCancelled else { return }
             got = (url, image)

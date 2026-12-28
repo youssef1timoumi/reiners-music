@@ -61,6 +61,22 @@ enum YouTubeReader {
         return String(kept).split(separator: " ").joined(separator: " ")
     }
 
+    /// The page of a song's lyrics, in what `next` answers.
+    static func lyricsPage(_ v: JSON) -> String? {
+        v["contents"]["singleColumnMusicWatchNextResultsRenderer"]["tabbedRenderer"]["watchNextTabbedResultsRenderer"]["tabs"].list
+            .compactMap { $0["tabRenderer"]["endpoint"]["browseEndpoint"]["browseId"].string }
+            .first { $0.hasPrefix("MPLY") }
+    }
+
+    /// The words on that page, not timed; nil when it says there are none.
+    static func lyrics(_ v: JSON) -> Lyrics? {
+        let shelf = v["contents"]["sectionListRenderer"]["contents"].list.map { $0["musicDescriptionShelfRenderer"] }.first(where: \.exists)
+        guard let shelf, let words = shelf["description"].text else { return nil }
+        let lines = words.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let source = shelf["footer"].text.map { $0.replacingOccurrences(of: "Source: ", with: "") }
+        return lines.isEmpty ? nil : Lyrics(lines: lines.map { Lyrics.Line(t: 0, d: 0, text: $0) }, synced: false, source: source ?? "YouTube Music")
+    }
+
     static func search(_ v: JSON) -> [Song] {
         v["contents"]["tabbedSearchResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"].list
             .flatMap { $0["musicShelfRenderer"]["contents"].list }

@@ -106,16 +106,45 @@ public final class YouTube: MusicSource {
 
     // MARK: Lyrics
 
+    /// LRCLIB's, which can follow the song, else YouTube Music's own, which has many songs
+    /// LRCLIB lacks.
     public func lyrics(_ song: Song) async throws -> Lyrics {
-        let (title, artist) = LRCLib.names(song)
-        guard !title.isEmpty, !artist.isEmpty else { return Lyrics(lines: []) }
+        var problem: Error?
+        for (title, artist) in LRCLib.tries(song) {
+            do {
+                let found = try await lrclib(title, artist, seconds: song.duration)
+                if !found.lines.isEmpty { return found }
+            } catch {
+                try Task.checkCancellation()
+                problem = error
+                break
+            }
+        }
+        if Self.isVideoID(song.id) {
+            do {
+                if let own = try await ownLyrics(song.id) { return own }
+            } catch {
+                try Task.checkCancellation()
+                problem = problem ?? error
+            }
+        }
+        if let problem { throw problem }
+        return Lyrics(lines: [])
+    }
+
+    func ownLyrics(_ id: String) async throws -> Lyrics? {
+        guard let page = YouTubeReader.lyricsPage(try await plain("next", ["videoId": id])) else { return nil }
+        return YouTubeReader.lyrics(try await plain("browse", ["browseId": page]))
+    }
+
+    private func lrclib(_ title: String, _ artist: String, seconds: Int?) async throws -> Lyrics {
         var url = URLComponents(string: "https://lrclib.net/api/search")!
         url.queryItems = [URLQueryItem(name: "track_name", value: title), URLQueryItem(name: "artist_name", value: artist)]
         url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         var request = URLRequest(url: url.url!, timeoutInterval: 10)
         // LRCLIB asks apps to say what they are.
         request.setValue("reiners-music (https://github.com/youssef1timoumi/reiners-music)", forHTTPHeaderField: "User-Agent")
-        return try LRCLib.pick(try await load(request), seconds: song.duration)
+        return try LRCLib.pick(try await load(request), seconds: seconds)
     }
 
     // MARK: Songs
