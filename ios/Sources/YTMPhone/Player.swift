@@ -160,6 +160,9 @@ final class Player: ObservableObject {
         onChange()
     }
 
+    /// The sound session was used for something else: it's set up again to play.
+    func lendSound() { if !playing { hasSound = false } }
+
     private func takeSound() throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playback, mode: .default)

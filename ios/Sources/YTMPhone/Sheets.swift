@@ -71,6 +71,7 @@ private struct Toasts: ViewModifier {
     func body(content: Content) -> some View {
         content
             .overlay(alignment: .top) { toast.padding(.top, 6) }
+            .overlay(alignment: .top) { VolumeNote(far: model.far).padding(.top, 6) }
             .animation(.spring(duration: 0.3), value: model.added)
             .animation(.spring(duration: 0.3), value: model.getting)
     }

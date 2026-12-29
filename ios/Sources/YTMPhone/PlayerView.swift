@@ -163,6 +163,7 @@ struct PlayerView: View {
                     .disabled(jam.guest)
             }
             .font(.title3)
+            FarVolumeBar(far: model.far)
             tools
         }
         .tint(.primary)

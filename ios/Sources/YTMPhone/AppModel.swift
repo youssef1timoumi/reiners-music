@@ -51,6 +51,8 @@ final class AppModel: ObservableObject {
     let store = SongStore()
     /// Listening together (JamModel.swift).
     private(set) lazy var jam = JamModel(self)
+    /// The volume of music that plays somewhere else (Volume.swift).
+    private(set) lazy var far = FarVolume(self)
     /// Your YouTube Music sign-in on this iPhone, and YouTube Music asked with it: Home,
     /// Search and downloads need no computer and no server.
     let youtube: YouTubeAccount
@@ -468,6 +470,11 @@ final class AppModel: ObservableObject {
             await syncAccount()
             // Downloads left when the app closed, or when the connection went.
             if store.hasLeft, net || online { resumeDownloads() }
+            // What Discord plays, for its volume: it may have ended or been turned down there.
+            if !discord.playing.isEmpty, Date().timeIntervalSince(discordAskedAt) > 5 {
+                discordAskedAt = Date()
+                Task { await discord.refresh() }
+            }
             // On its own: a long playlist mustn't hold up the rest.
             Task { await checkLists() }
             // Often enough for the computer's "Play on" to be quick to answer.
@@ -475,6 +482,7 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private var discordAskedAt = Date.distantPast
     /// When the downloaded playlists were last looked over; nil to do it now.
     private var listsCheckedAt: Date?
     private var checkingLists = false

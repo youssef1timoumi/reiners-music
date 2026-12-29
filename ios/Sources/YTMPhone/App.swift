@@ -20,8 +20,9 @@ struct YTMPhoneApp: App {
                 .onOpenURL { model.opened($0) }
                 // Also in the background while music plays, for the computer's buttons.
                 .task { await model.follow() }
-                .onChange(of: phase) {
+                .onChange(of: phase, initial: true) {
                     Freezes.shared.watch(active: phase == .active)
+                    model.far.active = phase == .active
                     if phase == .active { model.cameBack() }
                     if phase == .background { model.leaving() }
                 }
@@ -56,6 +57,7 @@ struct RootView: View {
     var body: some View {
         ZStack {
             HiddenBrowser()
+            VolumeTaker(far: model.far)
             tabs
         }
         .sheet(isPresented: $showPlayer) { PlayerView() }

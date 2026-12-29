@@ -38,6 +38,8 @@ struct DiscordPlaying: Decodable, Identifiable, Equatable, Sendable {
     var have: Int
     var count: Int
     var sent: Bool
+    /// 0 to 1. An older bot has none.
+    var volume: Double?
 }
 
 /// A channel's name without the emoji and dots servers put in front ("🔊・General").
@@ -129,6 +131,13 @@ final class DiscordModel: ObservableObject {
         }
         try? await Task.sleep(for: .milliseconds(600))
         await refresh()
+    }
+
+    /// Turns a playlist up or down for everyone in the channel, 0 to 1.
+    func setVolume(_ level: Double, of id: String) async {
+        guard let key else { return }
+        let _: [String: Bool]? = try? await ask("POST", "/v1/playing/\(id)/volume/\(Int((level * 100).rounded()))", key: key)
+        if let i = playing.firstIndex(where: { $0.id == id }) { playing[i].volume = level }
     }
 
     /// Sends `songs` to `channel`, through the computer when it's there (it's signed in to

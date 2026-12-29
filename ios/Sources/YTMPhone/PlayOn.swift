@@ -308,6 +308,7 @@ struct DiscordKeySheet: View {
 
 /// A playlist the bot plays: what, where, and its buttons.
 struct DiscordNow: View {
+    @EnvironmentObject var model: AppModel
     @ObservedObject var discord: DiscordModel
     let list: DiscordPlaying
 
@@ -331,6 +332,7 @@ struct DiscordNow: View {
                 ProgressView(value: Double(list.have), total: Double(list.count)).tint(.discord)
                     .accessibilityLabel("Songs sent: \(list.have) of \(list.count)")
             }
+            VolumeBar(far: model.far, place: .discord(list.id), tint: .discord)
         }
         .padding(.vertical, 4)
     }
