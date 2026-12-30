@@ -61,7 +61,7 @@ struct RootView: View {
             tabs
         }
         .sheet(isPresented: $showPlayer) { PlayerView() }
-        .alert(model.offered?.isServer == true ? "Link with this server?" : "Link with this computer?", isPresented: offering, presenting: model.offered) { link in
+        .alert(model.offered?.isServer == true ? "Link with this server?" : model.link == nil ? "Link with this computer?" : "Add this computer?", isPresented: offering, presenting: model.offered) { link in
             Button("Link") { model.accept(link) }
             Button("Cancel", role: .cancel) {}
         } message: { link in

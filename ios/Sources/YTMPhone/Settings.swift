@@ -57,15 +57,17 @@ struct SettingsView: View {
                 }
             }
             section("Connections") {
-                if model.link != nil {
-                    NavigationLink { ComputerDetail() } label: {
-                        SettingRow(icon: "desktopcomputer", title: model.computerName, value: model.connected ? "Connected" : "Not open")
+                ForEach(model.computers.all) { c in
+                    NavigationLink { ComputerDetail(id: c.id) } label: {
+                        SettingRow(icon: "desktopcomputer", title: c.shownName, value: model.about(c))
                     }
-                } else {
-                    NavigationLink { LinkComputer() } label: { SettingRow(icon: "desktopcomputer", title: "Link a computer") }
+                }
+                NavigationLink { LinkComputer() } label: {
+                    SettingRow(icon: "plus", title: model.link == nil ? "Link a computer" : "Add another computer")
                 }
                 NavigationLink { ServerDetail() } label: { SettingRow(icon: "server.rack", title: "Server", value: server) }
             }
+            .looksAtComputers(model)
             section("About") {
                 SettingRow(icon: "info.circle", title: "Version", value: version)
                 Link(destination: URL(string: "https://github.com/youssef1timoumi/reiners-music")!) {
@@ -135,8 +137,26 @@ struct SettingRow: View {
     }
 }
 
+private extension AppModel {
+    /// How a linked computer is, in a word or two.
+    func about(_ c: LinkedComputer) -> String {
+        if c.id == computers.current?.id {
+            let state = connected ? "Connected" : "Not open"
+            return computers.all.count == 1 ? state : connected ? "In use" : "In use, not open"
+        }
+        return switch others[c.id] {
+        case .open: "Open"
+        case .away: "Not open"
+        case .unlinked: "Has a new code"
+        case nil: ""
+        }
+    }
+}
+
 /// How to link a computer: it's free, and plays songs straight away.
 private struct LinkComputer: View {
+    @EnvironmentObject var model: AppModel
+
     var body: some View {
         List {
             Section {
@@ -150,11 +170,12 @@ private struct LinkComputer: View {
                 .font(.subheadline)
                 .padding(.vertical, 8)
             } footer: {
-                Text("Free. Both need to be on the same Wi-Fi, or on Tailscale away from home.")
+                Text("Free. Both need to be on the same Wi-Fi, or on Tailscale away from home."
+                     + (model.link == nil ? "" : " You can link as many computers as you like, and pick which one to use in Play on or in Settings."))
             }
             .listRowBackground(Color.card)
         }
-        .detailPage("Link a computer")
+        .detailPage(model.link == nil ? "Link a computer" : "Add another computer")
     }
 
     private func step(_ n: Int, _ text: String) -> some View {
@@ -169,30 +190,49 @@ private struct LinkComputer: View {
 private struct ComputerDetail: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    let id: UUID
     @State private var unlinking = false
+
+    private var computer: LinkedComputer? { model.computers[id] }
+    private var used: Bool { model.computers.current?.id == id }
 
     var body: some View {
         List {
             Section {
-                LabeledContent("Status", value: model.connected ? "Connected" : "Not open")
-                if let pc = model.pc, model.connected, !pc.title.isEmpty {
+                if let computer { LabeledContent("Status", value: model.about(computer)) }
+                if used, let pc = model.pc, model.connected, !pc.title.isEmpty {
                     LabeledContent(pc.playing ? "Playing" : "Paused", value: "\(pc.title) · \(pc.artist)")
+                } else if !used, case .open(let song?) = model.others[id] {
+                    LabeledContent("Playing", value: song)
                 }
-                if let host = model.link?.hosts.first { LabeledContent("Address", value: host) }
+                if let host = computer?.link.hosts.first { LabeledContent("Address", value: host) }
             } footer: {
                 Text("With Reiner's Music open on it, songs play straight away, without downloading. Away from home, Tailscale on both keeps them linked.")
             }
             .listRowBackground(Color.card)
+            if !used, let computer {
+                Section {
+                    Button("Use this computer") { model.use(computer) }.disabled(model.moving != nil)
+                } footer: {
+                    Text("Your library and songs come from it instead. Your downloads stay.")
+                }
+                .listRowBackground(Color.card)
+            }
             Section {
-                Button("Unlink this computer", role: .destructive) { unlinking = true }
+                Button("Unlink this computer", role: .destructive) { unlinking = true }.disabled(model.moving != nil)
             }
             .listRowBackground(Color.card)
         }
-        .detailPage(model.computerName)
-        .confirmationDialog("Unlink \(model.computerName)?", isPresented: $unlinking, titleVisibility: .visible) {
-            Button("Unlink", role: .destructive) { model.unlink(); dismiss() }
+        .looksAtComputers(model)
+        .detailPage(computer?.shownName ?? "Computer")
+        .confirmationDialog("Unlink \(computer?.shownName ?? "this computer")?", isPresented: $unlinking, titleVisibility: .visible) {
+            Button("Unlink", role: .destructive) {
+                if let computer { model.unlink(computer) }
+                dismiss()
+            }
         } message: {
-            Text("Your downloads stay. To link again, scan the code in Reiner's Music.")
+            Text("Your downloads stay. To link again, scan the code in Reiner's Music."
+                 + (model.computers.all.count > 1 ? " Playlist changes it hasn't been told yet are lost." : ""))
         }
     }
 }

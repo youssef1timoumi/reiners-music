@@ -58,13 +58,17 @@ struct PlayOnSections: View {
             RouteRow(icon: "iphone", name: "This iPhone",
                      on: model.output == .phone && model.moving == nil, busy: model.moving == .phone) { model.move(to: .phone) }
             if model.link != nil {
-                RouteRow(icon: "desktopcomputer", name: model.computerName, detail: computerDetail,
-                         on: model.output == .computer && model.moving == nil, busy: model.moving == .computer) { model.move(to: .computer) }
+                RouteRow(icon: "desktopcomputer", name: model.computers.current?.shownName ?? model.computerName, detail: computerDetail,
+                         on: model.output == .computer && model.moving == nil, busy: model.moving == .computer && model.movingTo == nil) { model.move(to: .computer) }
                     .disabled(!model.connected)
                 ForEach(speakers) { out in
                     RouteRow(icon: icon(out.kind), name: out.name,
                              on: model.output == .computer && model.outputs?.current == out.id, indent: true) { model.playOnComputer(out) }
                 }
+            }
+            ForEach(model.computers.all.filter { $0.id != model.computers.current?.id }) { c in
+                RouteRow(icon: "desktopcomputer", name: c.shownName, detail: otherDetail(c), busy: model.movingTo?.id == c.id) { model.move(to: c) }
+                    .disabled(!isOpen(c) || model.moving != nil)
             }
         }
         .listRowBackground(Color.white.opacity(0.07))
@@ -74,6 +78,7 @@ struct PlayOnSections: View {
                 try? await Task.sleep(for: .seconds(4))
             }
         }
+        .looksAtComputers(model)
         DiscordSection(discord: model.discord)
         if devices, !model.otherDevices.isEmpty {
             Section {
@@ -93,6 +98,19 @@ struct PlayOnSections: View {
         guard model.connected else { return "Not reachable" }
         guard let pc = model.pc, !pc.title.isEmpty else { return nil }
         return (pc.playing ? "Playing " : "Paused: ") + pc.title
+    }
+
+    private func isOpen(_ c: LinkedComputer) -> Bool {
+        if case .open = model.others[c.id] { true } else { false }
+    }
+
+    private func otherDetail(_ c: LinkedComputer) -> String? {
+        switch model.others[c.id] {
+        case .open(let song): song.map { "Playing " + $0 }
+        case .away: "Not reachable"
+        case .unlinked: "Has a new code. Scan it again"
+        case nil: "Looking for it…"
+        }
     }
 
     private func icon(_ kind: String) -> String {
@@ -382,6 +400,16 @@ struct DiscordSheet: View {
 }
 
 extension View {
+    /// Keeps up with the computers that are linked but not in use, while they're listed.
+    func looksAtComputers(_ model: AppModel) -> some View {
+        task(id: model.computers.current?.id) {
+            while !Task.isCancelled, model.computers.all.count > 1 {
+                await model.lookAtOthers()
+                try? await Task.sleep(for: .seconds(4))
+            }
+        }
+    }
+
     /// The screen that holds a `DiscordSection`: it shows the key sheet (a sheet inside a
     /// list's rows may never come up) and keeps what the bot plays up to date.
     func asksDiscordKey(_ discord: DiscordModel) -> some View {

@@ -13,6 +13,7 @@ It isn't on the App Store, and there's no file to download: Apple lets an iPhone
 signed for it, so you build this one and sign it with your own free Apple account, below.
 
 - **Control the computer:** play, pause, skip, seek, its queue, and which speaker it plays on.
+- **Several computers:** link as many as you like, and pick the one to use in "Play on" or in Settings. Playing on another moves the music there.
 - **Move the music** between the computer and the iPhone, from either side ("Play on").
 - **Play on the iPhone:** your library and search, with songs fetched through the computer; they go on with the screen locked.
 - **Downloads:** songs, albums and playlists, which stay playlists, play with no Wi-Fi and the computer off, with their lyrics. **Resync** fixes broken ones and gets what's missing.

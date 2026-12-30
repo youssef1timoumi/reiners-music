@@ -30,15 +30,18 @@ enum PendingEdit: Codable, Equatable {
 
     private static let key = "pending playlist edits"
 
-    static func saved() -> [PendingEdit] {
-        UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode([PendingEdit].self, from: $0) } ?? []
+    private static func key(_ id: UUID?) -> String { id.map { "\(key) \($0)" } ?? key }
+
+    /// The changes for the computer in use, or those put away for the one with `id`.
+    static func saved(for id: UUID? = nil) -> [PendingEdit] {
+        UserDefaults.standard.data(forKey: key(id)).flatMap { try? JSONDecoder().decode([PendingEdit].self, from: $0) } ?? []
     }
 
-    static func save(_ edits: [PendingEdit]) {
+    static func save(_ edits: [PendingEdit], for id: UUID? = nil) {
         if edits.isEmpty {
-            UserDefaults.standard.removeObject(forKey: key)
+            UserDefaults.standard.removeObject(forKey: key(id))
         } else if let data = try? JSONEncoder().encode(edits) {
-            UserDefaults.standard.set(data, forKey: key)
+            UserDefaults.standard.set(data, forKey: key(id))
         }
     }
 }
@@ -212,7 +215,7 @@ extension AppModel {
 
     /// Does on the computer, in order, what was changed here while it was off.
     func sendEdits() async {
-        guard !sendingEdits, connected, let computer, !pendingEdits.isEmpty else { return }
+        guard !sendingEdits, connected, let computer, let id = computers.current?.id, !pendingEdits.isEmpty else { return }
         sendingEdits = true
         defer { sendingEdits = false }
         var done = 0
@@ -232,6 +235,13 @@ extension AppModel {
                 // The computer said no (the playlist went meanwhile): nothing to try again.
             } catch {
                 break  // Out of reach again: the rest wait.
+            }
+            guard computers.current?.id == id else {
+                // Another computer is used now: this one's changes were put away with it.
+                var left = PendingEdit.saved(for: id)
+                if left.first == edit { left.removeFirst() }
+                PendingEdit.save(left, for: id)
+                break
             }
             if pendingEdits.first == edit { pendingEdits.removeFirst() }
         }
@@ -458,7 +468,7 @@ struct AddToPlaylist: View {
         .task {
             let library: Library? = store.remembered("library")
             cards = library.map { $0.playlists.filter(\.isOwnPlaylist) }
-            if let computer = model.computer, let new = try? await computer.library() {
+            if let computer = model.computer, let new = try? await computer.library(), model.computer === computer {
                 cards = new.playlists.filter(\.isOwnPlaylist)
                 store.remember(new, as: "library")
             } else if cards == nil {

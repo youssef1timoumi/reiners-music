@@ -532,6 +532,12 @@ final class SongStore: ObservableObject {
 
     func remember(_ value: some Encodable & Sendable, as key: String) { disk.write(value, to: listFile(key)) }
 
+    /// What's kept under `key`, under another from now on; with nothing there, neither has any.
+    func move<T: Codable & Sendable>(_ key: String, to other: String, as type: T.Type) {
+        if let value: T = remembered(key) { remember(value, as: other) } else { forget(other) }
+        forget(key)
+    }
+
     func forget(_ key: String) { disk.remove([listFile(key)]) }
 
     private func listFile(_ key: String) -> URL {

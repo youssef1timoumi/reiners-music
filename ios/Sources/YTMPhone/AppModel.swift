@@ -9,7 +9,17 @@ enum Output { case phone, computer }
 /// The queue, where it plays, and the link with the computer.
 @MainActor
 final class AppModel: ObservableObject {
-    @Published private(set) var link: PairLink?
+    /// The computers linked, and which of them is used.
+    @Published private(set) var computers = Keychain.computers() {
+        didSet { if computers != oldValue { Keychain.save(computers, as: .computers) } }
+    }
+    /// The code of the one that's used.
+    var link: PairLink? { computers.current?.link }
+    /// How the other computers were when last looked at (`lookAtOthers`).
+    @Published private(set) var others: [UUID: OtherComputer] = [:]
+    /// The computer the music is moving to, when that's another than the one in use.
+    @Published private(set) var movingTo: LinkedComputer?
+    private var clients: [UUID: PCClient] = [:]
     /// A code just scanned, waiting for a yes.
     @Published var offered: PairLink?
     /// Told to the screen when it changes; not for its position alone, which goes on with
@@ -107,8 +117,7 @@ final class AppModel: ObservableObject {
             queue = saved.songs
             index = saved.index.flatMap { saved.songs.indices.contains($0) ? $0 : nil }
         }
-        link = Keychain.load()
-        computer = link.map { PCClient(link: $0, name: name) }
+        computer = computers.current.map(client)
         serverLink = Keychain.load(.server)
         server = useServer ? serverLink.map { PCClient(link: $0, name: name) } : nil
         player.onFinished = { [weak self] in self?.finished() }
@@ -204,23 +213,168 @@ final class AppModel: ObservableObject {
             if useServer { switchServer() } else { useServer = true }
             return
         }
-        link = new
-        Keychain.save(new)
-        computer = PCClient(link: new, name: name)
-        pc = nil
-        handoff = nil
+        let had = computers.current?.id
+        let got = computers.add(new)
+        clients[got.computer.id] = nil
+        others[got.computer.id] = nil
+        if had == nil || had == got.computer.id {
+            letGo()
+            useCurrent()
+        } else {
+            use(got.computer)
+        }
+        if got.new, computers.all.count > 1 { added = "Added \(got.computer.shownName)" }
         Task { await refresh() }
     }
 
-    func unlink() {
-        link = nil
-        computer = nil
+    // MARK: Computers
+
+    /// A linked computer that isn't the one in use.
+    enum OtherComputer: Equatable {
+        /// What it plays, if it does.
+        case open(playing: String?)
+        case away
+        /// It has a new code: this one is no good any more.
+        case unlinked
+    }
+
+    private func client(_ c: LinkedComputer) -> PCClient {
+        if let client = clients[c.id] { return client }
+        let client = PCClient(link: c.link, name: name)
+        clients[c.id] = client
+        return client
+    }
+
+    /// From now on `c` is the computer: its library, its songs and its buttons. The music
+    /// stays where it is. `state`, when it was just asked.
+    func use(_ c: LinkedComputer, state: PCState? = nil) {
+        guard let old = computers.current, old.id != c.id, computers[c.id] != nil else { return }
+        letGo()
+        keepLists(of: old.id)
+        computers.use(c.id)
+        takeLists(of: c.id)
+        others[c.id] = nil
+        useCurrent(state)
+    }
+
+    /// The computer that was used stops offering its buttons for what plays here.
+    private func letGo() {
+        guard let old = computer else { return }
+        Task {
+            await old.report(here: false, song: nil, seconds: 0, playing: false)
+            _ = try? await old.state()
+        }
+    }
+
+    /// The link starts over, with whichever computer is the one in use now.
+    private func useCurrent(_ state: PCState? = nil) {
+        computer = computers.current.map(client)
+        // Nil first: where the last one was in its song isn't carried over (`pc`).
         pc = nil
-        connected = false
-        output = .phone
-        handoff = nil
+        pc = state
+        heardAt = Date()
+        connected = state != nil
+        handoff = state?.handoff
+        asked = nil
+        misses = 0
         outputs = nil
-        Keychain.save(nil)
+        listsChanged += 1
+    }
+
+    func unlink(_ c: LinkedComputer) {
+        clients[c.id] = nil
+        others[c.id] = nil
+        guard c.id == computers.current?.id else {
+            PendingEdit.save([], for: c.id)
+            forgetLists(of: c.id)
+            return computers.remove(c.id)
+        }
+        letGo()
+        computers.remove(c.id)
+        output = .phone
+        // The last one's library and unsent changes stay, for when it's linked again.
+        if let next = computers.current { takeLists(of: next.id) }
+        useCurrent()
+        Task { await refresh() }
+    }
+
+    /// Each computer may be signed in to another account: its library, and playlist changes
+    /// it hasn't been told, are put away with it and never go to another.
+    private func keepLists(of id: UUID) {
+        store.move("library", to: "library-\(id)", as: Library.self)
+        store.move("pc-lists", to: "pc-lists-\(id)", as: [OfflineList].self)
+        PendingEdit.save(pendingEdits, for: id)
+        pendingEdits = []
+    }
+
+    private func takeLists(of id: UUID) {
+        store.move("library-\(id)", to: "library", as: Library.self)
+        store.move("pc-lists-\(id)", to: "pc-lists", as: [OfflineList].self)
+        pendingEdits = PendingEdit.saved(for: id)
+        PendingEdit.save([], for: id)
+    }
+
+    private func forgetLists(of id: UUID) {
+        store.forget("library-\(id)")
+        store.forget("pc-lists-\(id)")
+    }
+
+    /// Asked while they're listed: which of the other computers are open, and what they play.
+    func lookAtOthers() async {
+        await withTaskGroup(of: Void.self) { group in
+            for c in computers.all where c.id != computers.current?.id {
+                let client = client(c)
+                group.addTask { @MainActor [weak self] in
+                    let new: OtherComputer
+                    do {
+                        let state = try await client.state()
+                        if let name = state.computer { self?.called(c.id, name) }
+                        new = .open(playing: state.playing && !state.title.isEmpty ? state.title : nil)
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        new = error as? LinkError == .unlinked ? .unlinked : .away
+                    }
+                    guard let self, self.computers[c.id] != nil, self.computers.current?.id != c.id, self.others[c.id] != new else { return }
+                    self.others[c.id] = new
+                }
+            }
+        }
+    }
+
+    private func called(_ id: UUID, _ name: String) {
+        var all = computers
+        if all.name(id, name) { computers = all }
+    }
+
+    /// The music goes to `c`, from this iPhone or from the computer in use, and `c` is the one used.
+    func move(to c: LinkedComputer) {
+        guard c.id != computers.current?.id else { return move(to: .computer) }
+        guard moving == nil, staysHere() else { return }
+        let new = client(c)
+        let from = output == .computer && connected && pc?.playing == true ? computer : nil
+        moving = .computer
+        movingTo = c
+        Task {
+            do {
+                var state = try await new.state()
+                if let from {
+                    let now = try await from.state()
+                    if let i = now.index, now.queue.indices.contains(i) {
+                        try await new.play(now.queue, index: i, at: now.position_ms / 1000)
+                        try? await from.send(.pause)
+                        try? await Task.sleep(for: .milliseconds(500))
+                        state = (try? await new.state()) ?? state
+                    }
+                }
+                (moving, movingTo) = (nil, nil)
+                use(c, state: state)
+                if output == .phone { giveToComputer() }
+            } catch {
+                self.error = error as? LinkError == .notFound ? "Can't reach \(c.shownName). Is Reiner's Music open on it?" : error.localizedDescription
+                (moving, movingTo) = (nil, nil)
+            }
+        }
     }
 
     /// The server's client made, or let go of, as `useServer` says.
@@ -238,7 +392,7 @@ final class AppModel: ObservableObject {
         serverLink = nil
         server = nil
         serverUp = false
-        Keychain.save(nil, as: .server)
+        Keychain.save(nil as PairLink?, as: .server)
         // The account's key was the server's: signed out with it.
         account = nil
         devices = []
@@ -521,6 +675,9 @@ final class AppModel: ObservableObject {
         await computer.report(here: here, song: here ? current : nil, seconds: player.position, playing: player.playing)
         do {
             let state = try await computer.state()
+            // Another may be used by now.
+            guard self.computer === computer else { return }
+            if let id = computers.current?.id, let name = state.computer { called(id, name) }
             pc = state
             heardAt = Date()
             if !connected { connected = true }
@@ -548,6 +705,7 @@ final class AppModel: ObservableObject {
         } catch is CancellationError {
             return
         } catch let problem {
+            guard self.computer === computer else { return }
             let was = connected
             if connected { connected = false }
             // Out of reach, what's played is played here: downloads still play.
@@ -588,7 +746,7 @@ final class AppModel: ObservableObject {
     }
 
     /// The computer's name as it gives it.
-    var computerName: String { pc?.computer ?? "Computer" }
+    var computerName: String { movingTo?.shownName ?? pc?.computer ?? computers.current?.shownName ?? "Computer" }
 
     var shownQueue: [Song] { output == .phone ? queue : pc?.queue ?? [] }
     var shownIndex: Int? { output == .phone ? index : pc?.index }
@@ -653,7 +811,7 @@ final class AppModel: ObservableObject {
 
     /// Why it can't just play.
     var whyNotDirect: String {
-        let computer = link == nil ? "No computer is linked" : "\(pc?.computer ?? "Your computer") isn't open"
+        let computer = link == nil ? "No computer is linked" : "\(computerName) isn't open"
         let server = serverLink == nil ? "the server is a Premium feature" : useServer ? "the server doesn't answer" : "the server is switched off in Settings"
         return "\(computer), and \(server)."
     }
@@ -1036,10 +1194,11 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// The account's devices that aren't the computer linked here, which has a card of its own.
+    /// The account's devices that aren't computers linked here, which are listed on their own.
     var otherDevices: [AccountDevice] {
-        guard link != nil, connected, let name = pc?.computer else { return devices }
-        return devices.filter { $0.kind == "iphone" || $0.name != name }
+        var here = Set(computers.all.filter { if case .open = others[$0.id] { true } else { false } }.compactMap(\.name))
+        if connected, let name = pc?.computer { here.insert(name) }
+        return devices.filter { $0.kind == "iphone" || !here.contains($0.name) }
     }
 
     /// What the computer plays goes on here, from where it is; `play`, playing even if

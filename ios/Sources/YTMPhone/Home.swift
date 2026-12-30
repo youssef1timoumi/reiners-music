@@ -70,6 +70,7 @@ struct HomeView: View {
             if home == nil { home = store.remembered("home") }
             await load()
         }
+        .onChange(of: model.computers.current?.id) { Task { await load() } }
         // The computer's back, or gone.
         .onChange(of: model.connected) { if model.connected || home == nil { Task { await load() } } }
         .onChange(of: model.net) { if model.net { Task { await load() } } }

@@ -67,6 +67,11 @@ struct LibraryView: View {
             }
         }
         .editsPlaylist(renaming: $renaming, deleting: $deleting)
+        // Another computer, maybe with another account: what's kept of that one, or nothing yet.
+        .onChange(of: model.computers.current?.id) {
+            library = store.remembered("library")
+            onPC = store.remembered("pc-lists")
+        }
         .onChange(of: model.listsChanged) { Task { await load() } }
         .onChange(of: model.connected) { if model.connected { Task { await load() } } }
         .task(id: youtube.signedIn) {
@@ -231,13 +236,16 @@ struct LibraryView: View {
     }
 
     private func load() async {
+        let from = model.computers.current?.id
         // Changed here and not yet on the computer: what's kept shows it.
         if !model.connected, let kept: Library = store.remembered("library") {
             library = kept
             if !model.pendingEdits.isEmpty { return }
         }
         if model.connected, let computer = model.computer {
-            if let new = try? await computer.offline() {
+            let lists = try? await computer.offline()
+            guard model.computers.current?.id == from else { return }
+            if let new = lists {
                 onPC = new
                 store.remember(new, as: "pc-lists")
                 store.adopt(new)
@@ -247,6 +255,7 @@ struct LibraryView: View {
         }
         do {
             var new = try await model.fetch { try await $0.library() }
+            guard model.computers.current?.id == from else { return }
             PlaylistCovers.apply(to: &new)
             library = new
             store.remember(new, as: "library")
