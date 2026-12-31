@@ -36,6 +36,16 @@ impl Kind {
         Self::ALL.into_iter().find(|k| k.key() == key)
     }
 
+    /// The rate a speaker of this kind takes the music at.
+    pub fn rate(self) -> rodio::SampleRate {
+        std::num::NonZero::new(match self {
+            Self::AirPlay => crate::airplay::RATE,
+            Self::Chromecast => crate::chromecast::RATE,
+            Self::Discord => crate::discord_voice::RATE,
+        })
+        .unwrap()
+    }
+
     /// Its name, which isn't translated.
     pub fn label(self) -> &'static str {
         match self {

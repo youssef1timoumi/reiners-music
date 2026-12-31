@@ -22,7 +22,7 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 /// Discord plays 48 kHz stereo.
-const RATE: u32 = 48_000;
+pub const RATE: u32 = 48_000;
 /// Samples per side in a packet: 20 ms, the length Discord sends.
 pub const FRAME: usize = 960;
 const PACKET: Duration = Duration::from_millis(20);
