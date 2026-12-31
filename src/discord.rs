@@ -6,6 +6,7 @@
 //! (Discord rate-limits activity updates) and reconnects every 15 s while Discord is
 //! closed.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
@@ -30,10 +31,12 @@ pub const APP_NAME: &str = "Reiner's Music";
 pub const ICON: &str = "https://music.reinersbot.space/icon-192.png";
 
 const RETRY: Duration = Duration::from_secs(15);
-/// The least time between two cards sent. Discord takes five every 20 s and drops the
-/// rest without a word: a speed slider dragged would leave the card on a time that's
-/// no longer true, its bar stuck at the end while the song plays on.
-const GAP: Duration = Duration::from_millis(4_200);
+/// Discord takes this many cards per `WINDOW` and drops the rest without a word: a speed
+/// slider dragged would leave the card on a time that's no longer true, its bar stuck at
+/// the end while the song plays on.
+const MAX_SENDS: usize = 5;
+/// Discord's 20 s, and one more for its clock starting later than ours.
+const WINDOW: Duration = Duration::from_secs(21);
 
 /// What a line of the card shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -389,19 +392,25 @@ impl Discord {
     }
 }
 
+/// How long until Discord takes another card, `sent` being when the last ones went out,
+/// oldest first and at most `MAX_SENDS` of them.
+fn wait_to_send(sent: &VecDeque<Instant>, now: Instant) -> Duration {
+    match sent.front() {
+        Some(&first) if sent.len() >= MAX_SENDS => WINDOW.saturating_sub(now.saturating_duration_since(first)),
+        _ => Duration::ZERO,
+    }
+}
+
 fn run(id: &str, rx: Receiver<Option<Card>>) {
     let mut client: Option<DiscordIpcClient> = None;
     let mut want: Option<Card> = None;
     let mut dirty = false;
     let mut next_try = Instant::now();
-    let mut sent_at: Option<Instant> = None;
+    let mut sent = VecDeque::with_capacity(MAX_SENDS);
     loop {
-        // Waiting out the gap, newer cards still come in: the last one goes.
-        let wait = match sent_at.map(|t| GAP.saturating_sub(t.elapsed())) {
-            Some(left) if dirty && !left.is_zero() => left,
-            _ => RETRY,
-        };
-        match rx.recv_timeout(wait) {
+        // Newer cards still come in while one waits its turn: the last one goes.
+        let wait = wait_to_send(&sent, Instant::now());
+        match rx.recv_timeout(if dirty && !wait.is_zero() { wait } else { RETRY }) {
             Ok(p) => {
                 // Let a burst (skip, skip, seek) settle, then send only the last state.
                 std::thread::sleep(Duration::from_millis(400));
@@ -411,7 +420,7 @@ fn run(id: &str, rx: Receiver<Option<Card>>) {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
-        if !dirty || sent_at.is_some_and(|t| t.elapsed() < GAP) {
+        if !dirty || !wait_to_send(&sent, Instant::now()).is_zero() {
             continue;
         }
         if client.is_none() {
@@ -431,7 +440,10 @@ fn run(id: &str, rx: Receiver<Option<Card>>) {
             }
         }
         let c = client.as_mut().expect("connected above");
-        sent_at = Some(Instant::now());
+        if sent.len() == MAX_SENDS {
+            sent.pop_front();
+        }
+        sent.push_back(Instant::now());
         let res = match &want {
             Some(card) => c.set_activity(activity(card)),
             None => c.clear_activity(),
@@ -516,6 +528,17 @@ fn field(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_burst_goes_out_at_once_then_waits_for_discord() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut sent: VecDeque<_> = (0..4).map(at).collect();
+        assert_eq!(wait_to_send(&sent, at(4)), Duration::ZERO);
+        sent.push_back(at(4));
+        assert_eq!(wait_to_send(&sent, at(5)), WINDOW - Duration::from_secs(5));
+        assert_eq!(wait_to_send(&sent, start + WINDOW), Duration::ZERO);
+    }
 
     fn song() -> Presence {
         Presence {

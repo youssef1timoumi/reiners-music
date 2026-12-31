@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{RecvTimeoutError, Sender};
@@ -43,15 +44,44 @@ enum Job {
 pub struct Solver {
     dir: PathBuf,
     worker: Mutex<Option<Sender<Job>>>,
+    /// Held while the version is checked and prepared, which is so done once for all.
     player: tokio::sync::Mutex<Option<(Player, Instant)>>,
+    /// A player has been prepared since the app opened.
+    prepared: AtomicBool,
+    /// Set once the version turns out to be a new one, while it's downloaded and
+    /// preprocessed: seconds, where the check alone is a moment.
+    new_version: AtomicBool,
     /// When preparing a player last failed: each song would otherwise download
     /// base.js (~2.5 MB) and preprocess it again.
     failed: Mutex<Option<Instant>>,
 }
 
+/// `Solver::new_version` set, until dropped: whoever asked for the player may stop waiting.
+struct NewVersion<'a>(&'a AtomicBool);
+
+impl<'a> NewVersion<'a> {
+    fn of(solver: &'a Solver) -> Self {
+        solver.new_version.store(true, Ordering::Relaxed);
+        Self(&solver.new_version)
+    }
+}
+
+impl Drop for NewVersion<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
 impl Solver {
     pub fn new(data_dir: &Path) -> Self {
-        Self { dir: data_dir.join("ejs"), worker: Mutex::new(None), player: tokio::sync::Mutex::new(None), failed: Mutex::new(None) }
+        Self {
+            dir: data_dir.join("ejs"),
+            worker: Mutex::new(None),
+            player: tokio::sync::Mutex::new(None),
+            prepared: AtomicBool::new(false),
+            new_version: AtomicBool::new(false),
+            failed: Mutex::new(None),
+        }
     }
 
     /// The current player version, preprocessed and ready to solve with.
@@ -65,7 +95,10 @@ impl Solver {
         }
         let res = self.prepare(http).await;
         match &res {
-            Ok(p) => *cached = Some((p.clone(), Instant::now())),
+            Ok(p) => {
+                *cached = Some((p.clone(), Instant::now()));
+                self.prepared.store(true, Ordering::Relaxed);
+            }
             Err(_) => *self.failed.lock().unwrap() = Some(Instant::now()),
         }
         res
@@ -78,6 +111,7 @@ impl Solver {
         let sts = match std::fs::read_to_string(self.dir.join(format!("{id}.sts"))).ok().and_then(|s| s.trim().parse().ok()) {
             Some(sts) if script.exists() => sts,
             _ => {
+                let _new = NewVersion::of(self);
                 let t = Instant::now();
                 let url = format!("https://www.youtube.com/s/player/{id}/player_ias.vflset/en_US/base.js");
                 let base = http.get(url).send().await?.error_for_status()?.text().await?;
@@ -102,9 +136,10 @@ impl Solver {
     }
 
     /// A player has been prepared, so solving won't wait for a download and preprocess
-    /// (an expired one only re-checks the version; a new version is rare).
+    /// (an expired one only re-checks the version; a new version is rare). Still so while
+    /// its version is being checked, but not while a new one is prepared.
     pub fn ready(&self) -> bool {
-        self.player.try_lock().is_ok_and(|p| p.is_some())
+        self.prepared.load(Ordering::Relaxed) && !self.new_version.load(Ordering::Relaxed)
     }
 
     /// Prepare the current player and load it into the worker ahead of the first song.
@@ -305,6 +340,21 @@ fn signature_timestamp(base: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_prepared_player_is_ready_while_its_version_is_checked() {
+        let s = Solver::new(Path::new("nowhere"));
+        assert!(!s.ready());
+        s.prepared.store(true, Ordering::Relaxed);
+        let checking = s.player.try_lock().unwrap();
+        assert!(s.ready());
+        // Not once it's found to be a new one, which takes seconds.
+        let new = NewVersion::of(&s);
+        assert!(!s.ready());
+        drop(new);
+        assert!(s.ready());
+        drop(checking);
+    }
 
     #[test]
     fn finds_player_id_and_sts() {

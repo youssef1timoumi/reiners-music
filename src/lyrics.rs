@@ -1467,7 +1467,7 @@ fn lrc_time(t: &str) -> i32 {
 
 const LRC_META_TAGS: &[&str] = &["ti", "ar", "al", "au", "lr", "length", "by", "offset", "re", "tool", "ve", "#"];
 
-/// `[mm:ss.xx]` tags: (byte range, time text).
+/// `[mm:ss.xx]` tags, and `[mm:ss]` ones in front of the words: (byte range, time text).
 fn line_stamps(s: &str) -> Vec<(std::ops::Range<usize>, &str)> {
     stamps(s, '[', ']')
 }
@@ -1478,14 +1478,18 @@ fn word_stamps(s: &str) -> Vec<(std::ops::Range<usize>, &str)> {
 }
 
 fn stamps(s: &str, open: char, close: char) -> Vec<(std::ops::Range<usize>, &str)> {
-    let mut out = Vec::new();
+    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    let mut out: Vec<(std::ops::Range<usize>, &str)> = Vec::new();
     let mut i = 0;
+    // Nothing but line stamps so far. Further on, "[12:30]" is one of the words.
+    let mut front = open == '[';
     while let Some(o) = s[i..].find(open) {
         let o = i + o;
         let Some(c) = s[o + 1..].find(close) else { break };
         let inner = &s[o + 1..o + 1 + c];
+        front &= s[out.last().map_or(0, |(r, _)| r.end)..o].trim().is_empty();
         let is_time = inner.split_once(':').is_some_and(|(m, sec)| {
-            !m.is_empty() && m.bytes().all(|b| b.is_ascii_digit()) && sec.split_once('.').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && a.bytes().chain(b.bytes()).all(|b| b.is_ascii_digit()))
+            digits(m) && sec.split_once('.').map_or(front && digits(sec), |(a, b)| digits(a) && digits(b))
         });
         if is_time {
             out.push((o..o + c + 2, inner));
@@ -1587,8 +1591,16 @@ pub fn parse_lrc(text: &str, song_ms: i32) -> Vec<Line> {
         if is_credit_line(&plain) {
             continue;
         }
-        lines.push(Line { start: c, dur: u - c, text: b.trim().to_owned(), parts, ..Default::default() });
+        let line = Line { start: c, dur: u - c, text: b.trim().to_owned(), parts, ..Default::default() };
+        if line.parts.is_empty() {
+            // Sung at each of its times: a file can write a chorus once, with all of them.
+            lines.extend(times.iter().map(|&start| Line { start, dur: 0, ..line.clone() }));
+        } else {
+            lines.push(line);
+        }
     }
+    // Repeats belong further down, and files have the odd time out of order.
+    lines.sort_by_key(|l| l.start);
     let n = lines.len();
     for l in 0..n {
         if l + 1 < n {
@@ -1621,11 +1633,15 @@ pub fn parse_lrc(text: &str, song_ms: i32) -> Vec<Line> {
         }
     }
     if let Some(off) = meta.get("offset") {
-        let off = (off.trim().parse::<f64>().unwrap_or(0.0) * 1000.0) as i32;
+        // A whole number is milliseconds, the tag's own unit; a decimal one is seconds.
+        let off = match off.trim().parse::<i64>() {
+            Ok(ms) => ms.clamp(i32::MIN.into(), i32::MAX.into()) as i32,
+            Err(_) => (off.trim().parse::<f64>().unwrap_or(0.0) * 1000.0) as i32,
+        };
         for a in &mut lines {
-            a.start -= off;
+            a.start = a.start.saturating_sub(off);
             for p in &mut a.parts {
-                p.start -= off;
+                p.start = p.start.saturating_sub(off);
             }
         }
     }
@@ -2500,6 +2516,21 @@ Two");
         assert_eq!(l[1].start, 40000);
         // Last line runs to the end of the song.
         assert_eq!(l[1].dur, 20000);
+    }
+
+    #[test]
+    fn an_lrc_line_with_several_times_is_sung_at_each() {
+        let l = parse_lrc("[00:10.00]Verse\n[01:00.00][00:20.00]Chorus\n[00:30]Bridge at [12:30]\n[01:10.00]", 80_000);
+        let got: Vec<_> = l.iter().map(|l| (l.start, l.dur, l.text.as_str())).collect();
+        assert_eq!(got, [(10_000, 10_000, "Verse"), (20_000, 10_000, "Chorus"), (30_000, 30_000, "Bridge at [12:30]"), (60_000, 10_000, "Chorus"), (70_000, 10_000, "")]);
+    }
+
+    #[test]
+    fn a_whole_number_lrc_offset_is_milliseconds() {
+        for (off, start) in [("+500", 4500), ("-500", 5500), ("250", 4750), ("0.5", 4500)] {
+            let l = parse_lrc(&format!("[offset:{off}]\n[00:05.00]Hello\n[00:07.00]World"), 10_000);
+            assert_eq!(l[0].start, start, "{off}");
+        }
     }
 
     #[test]
