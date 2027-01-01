@@ -70,6 +70,7 @@ mod transfer;
 mod translate;
 mod tray;
 mod turnstile;
+mod tv;
 mod ui;
 mod update;
 mod video;
