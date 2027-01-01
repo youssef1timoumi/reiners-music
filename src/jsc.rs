@@ -318,6 +318,8 @@ impl Turns {
             let first = first.take();
             std::thread::Builder::new().name("jsc-prepare".into()).spawn(move || {
                 let done = job(&stop);
+                // The 250 MB it took are freed, but can stay with the app for minutes.
+                crate::trim_heap();
                 // Before the turn, or the TV one would begin only to make way for it again.
                 drop(first);
                 drop(turn);

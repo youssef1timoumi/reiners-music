@@ -561,10 +561,19 @@ fn trim_heap_periodically() {
         .name("heap-trim".into())
         .spawn(|| loop {
             std::thread::sleep(std::time::Duration::from_secs(180));
-            // SAFETY: takes no pointers; glibc locks each heap while it trims it.
-            unsafe { libc::malloc_trim(0) };
+            trim_heap();
         })
         .ok();
+}
+
+/// Linux: give the system back the freed memory glibc still keeps, for right after something
+/// big was freed. `trim_heap_periodically` gets to the rest, and says why it's kept.
+fn trim_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: takes no pointers; glibc locks each heap while it trims it.
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }
 
 /// Linux: note what the session is, and pick the window system for this run. Called
