@@ -195,9 +195,9 @@ pub async fn wait_for_file(http: &reqwest::Client, url: &str, user_agent: &str, 
 }
 
 /// Path to an up-to-date `name` in the data folder, downloading `asset` from the latest
-/// release of GitHub's `repo` if it's missing or older than `max_age`. When a newer one
-/// can't be fetched, the one there goes on being used, and the next song tries again.
-async fn ensure(http: &reqwest::Client, data_dir: &Path, name: &str, repo: &str, asset: &str, max_age: Duration) -> anyhow::Result<PathBuf> {
+/// release of GitHub's `repo` if it's missing. One older than `max_age` is used as it is,
+/// while a newer one comes in the background: a song doesn't wait for it.
+async fn ensure(http: &reqwest::Client, data_dir: &Path, name: &'static str, repo: &'static str, asset: &'static str, max_age: Duration) -> anyhow::Result<PathBuf> {
     let bin = data_dir.join(name);
     let fresh = std::fs::metadata(&bin)
         .and_then(|m| m.modified())
@@ -205,21 +205,58 @@ async fn ensure(http: &reqwest::Client, data_dir: &Path, name: &str, repo: &str,
     if fresh {
         return Ok(bin);
     }
-    match fetch(http, &bin, repo, asset).await {
-        Err(e) if bin.is_file() => {
-            let days = std::fs::metadata(&bin).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).map(|d| d.as_secs() / 86400);
+    if !bin.is_file() {
+        let _one = REFRESH.lock().await;
+        // Another song's download may have brought it meanwhile.
+        if !bin.is_file() {
+            fetch(http, &bin, repo, asset).await?;
+        }
+        return Ok(bin);
+    }
+    // Held from here on, so a song the old one can't play finds it under way.
+    if let Ok(one) = REFRESH.try_lock()
+        && refresh_due(name, std::time::Instant::now())
+    {
+        let (http, bin) = (http.clone(), bin.clone());
+        tokio::spawn(async move {
+            let _one = one;
+            refresh(&http, &bin, name, repo, asset).await;
+        });
+    }
+    Ok(bin)
+}
+
+/// Held while a program is being downloaded.
+static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Whether a newer `name` may be looked for: not again within the hour, should it fail.
+fn refresh_due(name: &'static str, now: std::time::Instant) -> bool {
+    static TRIED: std::sync::Mutex<Vec<(&str, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+    let mut tried = TRIED.lock().unwrap_or_else(|e| e.into_inner());
+    if tried.iter().any(|(n, at)| *n == name && now.saturating_duration_since(*at) < Duration::from_secs(3600)) {
+        return false;
+    }
+    tried.retain(|(n, _)| *n != name);
+    tried.push((name, now));
+    true
+}
+
+/// A newer `bin` in place of the one there, which goes on being used when it can't be had.
+async fn refresh(http: &reqwest::Client, bin: &Path, name: &str, repo: &str, asset: &str) {
+    match fetch(http, bin, repo, asset).await {
+        Err(e) => {
+            let days = std::fs::metadata(bin).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).map(|d| d.as_secs() / 86400);
             let age = days.map_or_else(String::new, |d| format!(", {d} days old"));
             let version = if name == BIN {
-                let bin = bin.clone();
+                let bin = bin.to_owned();
                 tokio::task::spawn_blocking(move || version_of(&bin)).await.ok().flatten().map(|v| format!(" {v}"))
             } else {
                 None
             };
             log::warn!("couldn't fetch a newer {name}, using the one here ({name}{}{age}): {e:#}", version.unwrap_or_default());
         }
-        r => r?,
+        Ok(()) => log::info!("{name} is up to date"),
     }
-    Ok(bin)
 }
 
 /// yt-dlp's version, asked of the binary once and remembered until the file changes
@@ -265,8 +302,14 @@ async fn fetch(http: &reqwest::Client, bin: &Path, repo: &str, asset: &str) -> a
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
     }
-    std::fs::rename(&tmp, bin)?;
-    Ok(())
+    // Windows doesn't replace a program while it runs, for a song: once it's done, then.
+    for _ in 0..60 {
+        if std::fs::rename(&tmp, bin).is_ok() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    Ok(std::fs::rename(&tmp, bin)?)
 }
 
 /// Where a release has `asset`, and its SHA-256.
@@ -296,6 +339,25 @@ fn has_runtime() -> bool {
 
 /// `cancel`: the stream isn't wanted any more, so a wait for it ends (`Cancelled`).
 pub async fn resolve(http: &reqwest::Client, data_dir: &Path, cookie: &str, video_id: &str, format: Format, cancel: Cancel<'_>) -> anyhow::Result<Stream> {
+    let made = || std::fs::metadata(data_dir.join(BIN)).and_then(|m| m.modified()).ok();
+    let before = made();
+    match resolve_now(http, data_dir, cookie, video_id, format, cancel).await {
+        Err(e) if e.is::<Cancelled>() => Err(e),
+        // The one here was old, perhaps too old for YouTube: once more with the newer one,
+        // when that's on its way or has just come.
+        Err(e) if before.is_some() => {
+            drop(REFRESH.lock().await);
+            if made() == before {
+                return Err(e);
+            }
+            log::info!("{video_id}: trying again with the newer yt-dlp");
+            resolve_now(http, data_dir, cookie, video_id, format, cancel).await
+        }
+        r => r,
+    }
+}
+
+async fn resolve_now(http: &reqwest::Client, data_dir: &Path, cookie: &str, video_id: &str, format: Format, cancel: Cancel<'_>) -> anyhow::Result<Stream> {
     let bin = ensure(http, data_dir, BIN, REPO, ASSET, MAX_AGE).await?;
     // Signed in, yt-dlp can't get at the audio without solving YouTube's challenges: with
     // Node or Deno installed, or the Node fetched for it. Until that's here, QuickJS, at
@@ -759,6 +821,40 @@ WARNING: [youtube] n challenge solving failed
         // Without a hash to check it against, it isn't downloaded.
         assert_eq!(download_of(&release, "yt-dlp_macos"), None);
         assert_eq!(download_of(&release, "yt-dlp.exe"), None);
+    }
+
+    #[test]
+    fn a_newer_one_is_looked_for_once_an_hour() {
+        let start = std::time::Instant::now();
+        assert!(refresh_due("a tool", start));
+        assert!(!refresh_due("a tool", start + Duration::from_secs(60)));
+        assert!(refresh_due("another", start));
+        assert!(refresh_due("a tool", start + Duration::from_secs(3601)));
+    }
+
+    /// An old one is given at once, and a newer one takes its place meanwhile:
+    /// `cargo test -- --ignored an_old_one_is_used_while --nocapture`
+    #[test]
+    #[ignore]
+    fn an_old_one_is_used_while_a_newer_comes() {
+        let dir = std::env::temp_dir().join("reiners-music-ytdlp-refresh-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join(BIN);
+        std::fs::write(&bin, "old").unwrap();
+        std::fs::File::options().write(true).open(&bin).unwrap().set_modified(SystemTime::now() - MAX_AGE * 2).unwrap();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let http = reqwest::Client::builder().user_agent("reiners-music").build().unwrap();
+            let start = std::time::Instant::now();
+            assert_eq!(ensure(&http, &dir, BIN, REPO, ASSET, MAX_AGE).await.unwrap(), bin);
+            println!("given after {:?}", start.elapsed());
+            assert!(start.elapsed() < Duration::from_millis(200));
+            assert_eq!(std::fs::read(&bin).unwrap(), b"old");
+            drop(REFRESH.lock().await);
+            println!("newer one there after {:?}", start.elapsed());
+            assert!(std::fs::metadata(&bin).unwrap().len() > 1_000_000);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The real downloads, into an empty folder: both land there, checked, and run.
